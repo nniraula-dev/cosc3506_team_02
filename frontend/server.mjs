@@ -13,6 +13,11 @@ const types = {
 const server = http.createServer(async (request, response) => {
   const pathname = new URL(request.url, "http://localhost").pathname;
   const requested = pathname === "/" ? "index.html" : pathname.slice(1);
+  if (pathname === "/config.js" && process.env.API_BASE_URL) {
+    response.writeHead(200, {"Content-Type":"text/javascript; charset=utf-8"});
+    response.end(`window.API_BASE_URL = ${JSON.stringify(process.env.API_BASE_URL)};`);
+    return;
+  }
   const file = resolve(root, requested);
   if (!file.startsWith(resolve(root))) {
     response.writeHead(403).end("Forbidden");
@@ -28,6 +33,6 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
-server.listen(8080, "127.0.0.1", () => {
+server.listen(Number(process.env.PORT) || 8080, "127.0.0.1", () => {
   console.log("Frontend available at http://localhost:8080");
 });

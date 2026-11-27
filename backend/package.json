@@ -15,7 +15,11 @@
     "verify:r3": "node verify-r3-fixture.js",
     "verify:r3-api": "node verify-r3-api.js",
     "reset:r4": "node reset-r4.js",
-    "verify:r4-api": "node verify-r4-api.js"
+    "verify:r4-api": "node verify-r4-api.js",
+    "final:migrate": "node apply-final-migration.js",
+    "final:scale": "node load-final-scale.js",
+    "verify:final-match": "node verify-final-match.js",
+    "verify:final": "node verify-final.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

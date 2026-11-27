@@ -80,7 +80,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
 
   async function currentRun(client, opportunityId, lock = false) {
     const result = await client.query(
-      `SELECT id, opportunity_id, run_number, target_term, application_deadline,
+      `SELECT id, opportunity_id, run_number, target_term, application_deadline::text AS application_deadline,
               lifecycle_state, lifecycle_reason, is_current
        FROM opportunity_runs
        WHERE opportunity_id = $1 AND is_current = TRUE
@@ -96,9 +96,9 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
     const value = identifier === null || identifier === undefined ? "" : String(identifier).trim();
     const result = await client.query(
       `SELECT o.id, o.submission_id, o.title, o.description, o.status,
-              o.source_type, o.target_term, o.application_deadline,
+              o.source_type, o.target_term, o.application_deadline::text AS application_deadline,
               o.lifecycle_state, o.lifecycle_reason, o.expiry_exception,
-              o.partner_agreed_in_principle
+              o.partner_agreed_in_principle, o.supervision_paused
        FROM industry_opportunities o
        WHERE o.id::text = $1 OR o.submission_id = $1
        ${lock ? "FOR UPDATE" : ""}`,
@@ -130,10 +130,10 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
 
   async function evaluationDate(client) {
     const result = await client.query(
-      "SELECT evaluation_date FROM r3_evaluation_settings WHERE singleton = TRUE"
+      `SELECT to_char((SELECT evaluation_date FROM r3_evaluation_settings WHERE singleton = TRUE),
+                      'YYYY-MM-DD') AS evaluation_date`
     );
-    if (!result.rows[0]) return "2026-11-06";
-    return result.rows[0].evaluation_date;
+    return result.rows[0]?.evaluation_date || "2026-11-06";
   }
 
   async function hasConfirmedMatch(client, opportunityId, runId = null) {
@@ -142,7 +142,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
        FROM match_proposals
        WHERE opportunity_id = $1
          AND state = 'confirmed'
-         AND ($2::integer IS NULL OR run_id = $2)
+         AND run_id IS NOT DISTINCT FROM $2::integer
        LIMIT 1`,
       [opportunityId, runId]
     );
@@ -155,7 +155,9 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
     // R3-13 permits a faculty/staff correction to reopen a mistakenly expired
     // or withdrawn record without inventing a duplicate.  Keep that explicit
     // correction auditable rather than silently changing the Centre deadline.
-    const expiryException = nextState === "open" && ["expired", "withdrawn"].includes(previous);
+    const restored = nextState === "open" && ["expired", "withdrawn", "completed", "archived"].includes(previous);
+    const deadline = run?.application_deadline || opportunity.application_deadline;
+    const expiryException = Boolean(restored && deadline && deadline < await evaluationDate(client));
     await client.query(
       `UPDATE industry_opportunities
        SET lifecycle_state = $1, lifecycle_reason = $2, expiry_exception = $3, updated_at = now()
@@ -176,6 +178,9 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
        VALUES ($1, $2, $3, $4, $5, $6)`,
       [opportunity.id, run?.id || null, previous || null, nextState, reason || "", changedByUserId]
     );
+    if (changedByUserId && previous !== nextState) {
+      await auditChange(client, changedByUserId, "Opportunity lifecycle", opportunity.submission_id || opportunity.id, previous, nextState);
+    }
     opportunity.lifecycle_state = nextState;
     opportunity.lifecycle_reason = reason || "";
     opportunity.expiry_exception = expiryException;
@@ -207,14 +212,16 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
     if (user.is_admin) return true;
     if (!faculty || !faculty.verified_faculty) return false;
     const supervisor = await client.query(
-      `SELECT 1 FROM industry_opportunity_supervisors
-       WHERE opportunity_id = $1 AND faculty_id = $2`,
+      `SELECT 1 FROM industry_opportunity_supervisors s
+       JOIN faculty f ON f.id = s.faculty_id
+       WHERE s.opportunity_id = $1 AND f.id = $2
+         AND f.account_status = 'active' AND f.verified_faculty = TRUE`,
       [opportunityId, faculty.id]
     );
     return Boolean(supervisor.rows[0]);
   }
 
-  async function matchDetail(client, matchId) {
+  async function matchDetail(client, matchId, viewerUserId) {
     const result = await client.query(
       `SELECT mp.id, mp.fixture_id, mp.run_id, mp.state, mp.partner_agreed_in_principle,
               mp.created_at, mp.updated_at,
@@ -238,12 +245,22 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
                   json_build_object(
                     'fixture_id', sp.fixture_id,
                     'display_name', sp.display_name,
+                    'is_self', mpa.student_user_id = $2::integer,
                     'response_state', mpa.response_state,
                     'responded_at', mpa.responded_at
                   ) ORDER BY sp.display_name
                 ) FILTER (WHERE sp.id IS NOT NULL),
                 '[]'::json
-              ) AS students
+              ) AS students,
+              COALESCE((
+                SELECT json_agg(json_build_object(
+                    'actor_fixture_id', c.actor_fixture_id, 'actor_name', c.actor_name,
+                    'from_state', c.from_state, 'to_state', c.to_state,
+                    'previous_confirmed_at', c.previous_confirmed_at,
+                    'reason', c.reason, 'corrected_at', c.corrected_at
+                ) ORDER BY c.id DESC)
+                FROM match_confirmation_corrections c WHERE c.match_id = mp.id
+              ), '[]'::json) AS correction_history
        FROM match_proposals mp
        JOIN industry_opportunities o ON o.id = mp.opportunity_id
        JOIN faculty f ON f.id = mp.faculty_id
@@ -251,7 +268,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
        LEFT JOIN student_profiles sp ON sp.user_id = mpa.student_user_id
        WHERE mp.id = $1
        GROUP BY mp.id, o.id, f.id`,
-      [matchId]
+      [matchId, viewerUserId]
     );
     return result.rows[0] || null;
   }
@@ -305,9 +322,17 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
     return approved;
   }
 
+  async function auditChange(client, userId, action, recordId, fromState, toState) {
+    await client.query(
+      `INSERT INTO final_audit_events (actor_user_id, action, record_id, from_state, to_state)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [userId, action, String(recordId), fromState, toState]
+    );
+  }
+
   async function isOutcomeParticipant(client, outcomeId, userId) {
     const result = await client.query(
-      `SELECT op.id, op.participant_kind, op.faculty_id, op.student_user_id
+      `SELECT op.id, op.participant_kind, op.faculty_id, op.student_user_id, op.public_consent, op.profile_visible
        FROM outcome_participants op
        LEFT JOIN faculty f ON f.id = op.faculty_id
        WHERE op.outcome_id = $1
@@ -321,7 +346,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
   // Keep the public lifecycle explanation aligned with the outcome workflow.
   // Only the completed *current* run is affected: consent changes on an old
   // result must never overwrite the explanation for a later renewal.
-  async function refreshCompletedOutcomeReason(client, outcomeId, changedByUserId = null) {
+  async function outcomePublication(client, outcomeId) {
     const result = await client.query(
       `SELECT oo.opportunity_id, oo.run_id,
               oo.faculty_confirmed_by IS NOT NULL AS faculty_confirmed,
@@ -339,9 +364,10 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
        WHERE oo.id = $1`,
       [outcomeId]
     );
-    const outcome = result.rows[0];
-    if (!outcome) return;
+    return result.rows[0];
+  }
 
+  async function refreshCompletedOutcomeReason(client, outcome, changedByUserId) {
     const opportunity = await findOpportunity(client, outcome.opportunity_id, true);
     const run = await currentRun(client, opportunity.id, true);
     if (
@@ -354,7 +380,19 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       : outcome.faculty_confirmed
         ? "Work outcome confirmed; awaiting participant consent and public-profile eligibility."
         : "Work outcome recorded; awaiting participant choices and faculty confirmation.";
-    await recordLifecycle(client, opportunity, run, "completed", reason, changedByUserId);
+    if (opportunity.lifecycle_reason !== reason) {
+      await recordLifecycle(client, opportunity, run, "completed", reason, changedByUserId);
+    }
+  }
+
+  async function refreshOutcomePublication(client, outcome, before, userId) {
+    const after = await outcomePublication(client, outcome.id);
+    if (before.publicly_displayable !== after.publicly_displayable) {
+      await auditChange(client, userId, "Outcome publication", outcome.fixture_id || outcome.id,
+        before.publicly_displayable ? "public" : "participants-only",
+        after.publicly_displayable ? "public" : "participants-only");
+    }
+    await refreshCompletedOutcomeReason(client, after, userId);
   }
 
   /* R3-08 through R3-13: plain, non-confidential lifecycle state for a
@@ -364,12 +402,18 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
     try {
       await client.query("BEGIN");
       let opportunity = await findOpportunity(client, request.params.identifier, true);
-      if (opportunity.status !== "supervised") {
-        const user = await getAuthenticatedUser(request);
-        const faculty = user ? await facultyForUser(client, user.id) : null;
-        if (!user || !(await canManageOpportunity(client, user, faculty, opportunity.id))) {
-          throw notFound("Opportunity not found.");
-        }
+      const viewer = await getAuthenticatedUser(request);
+      const access = await client.query(
+        `SELECT bool_or(f.public_profile AND f.verified_faculty AND f.account_status = 'active') AS public_supervisor,
+                bool_or(f.user_id = $2) AS owner
+         FROM industry_opportunity_supervisors s JOIN faculty f ON f.id = s.faculty_id
+         WHERE s.opportunity_id = $1`,
+        [opportunity.id, viewer?.id ?? null]
+      );
+      const { public_supervisor, owner } = access.rows[0];
+      if (!viewer?.is_admin && !owner &&
+          (opportunity.status !== "supervised" || !public_supervisor || opportunity.supervision_paused)) {
+        throw notFound("Opportunity not found.");
       }
       const { run } = await refreshExpiry(client, opportunity);
       await client.query("COMMIT");
@@ -382,7 +426,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
         expiry_exception: opportunity.expiry_exception,
         target_term: run?.target_term || opportunity.target_term,
         deadline: run?.application_deadline || opportunity.application_deadline,
-        available_for_new_matches: opportunity.lifecycle_state === "open",
+        available_for_new_matches: opportunity.lifecycle_state === "open" && !opportunity.supervision_paused,
       });
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -402,7 +446,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       if (!(await canManageOpportunity(client, actor.user, actor.faculty, opportunity.id))) {
         throw forbidden("Only a supervising verified faculty member can propose this match.");
       }
-      if (opportunity.lifecycle_state !== "open") {
+      if (opportunity.lifecycle_state !== "open" || opportunity.supervision_paused) {
         throw badRequest("A new match can only be proposed for an active opportunity.");
       }
       if (!run?.target_term || !run?.application_deadline) {
@@ -440,7 +484,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       }
       await client.query("COMMIT");
       response.status(201).json({
-        ...(await matchDetail(client, inserted.rows[0].id)),
+        ...(await matchDetail(client, inserted.rows[0].id, actor.user.id)),
         message: "Match proposed. Each invited student must confirm before it becomes a confirmed intention to work together.",
       });
     } catch (error) {
@@ -454,16 +498,21 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
     try {
       const user = await requireUser(request, response);
       if (!user) return;
+      const state = text(request.query.state);
+      if (state && !matchStates.has(state)) throw badRequest("Unknown match state.");
       const result = await client.query(
         `SELECT DISTINCT mp.id
          FROM match_proposals mp
+         JOIN industry_opportunities o ON o.id = mp.opportunity_id
          LEFT JOIN faculty f ON f.id = mp.faculty_id
          LEFT JOIN match_participants p ON p.match_id = mp.id
-         WHERE f.user_id = $1 OR p.student_user_id = $1
-         ORDER BY mp.id DESC`,
-        [user.id]
+         WHERE (f.user_id = $1 OR p.student_user_id = $1)
+           AND ($2 = '' OR o.submission_id = $2 OR o.id::text = $2)
+           AND ($3 = '' OR mp.state = $3)
+         ORDER BY mp.id DESC LIMIT $4 OFFSET $5`,
+        [user.id, text(request.query.opportunity), state, request.pageLimit ?? 20, request.pageOffset ?? 0]
       );
-      response.json(await Promise.all(result.rows.map((row) => matchDetail(client, row.id))));
+      response.json(await Promise.all(result.rows.map((row) => matchDetail(client, row.id, user.id))));
     } catch (error) { responseError(response, error, "Unable to load matches."); }
     finally { client.release(); }
   });
@@ -474,15 +523,17 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       const user = await requireUser(request, response);
       if (!user) return;
       if (!(await studentForUser(client, user.id))) throw forbidden("A student profile is required to view match invitations.");
+      const state = text(request.query.state);
+      if (state && !matchStates.has(state)) throw badRequest("Unknown match state.");
       const result = await client.query(
-        `SELECT DISTINCT mp.id
+        `SELECT mp.id
          FROM match_proposals mp
          JOIN match_participants p ON p.match_id = mp.id
-         WHERE p.student_user_id = $1
-         ORDER BY mp.id DESC`,
-        [user.id]
+         WHERE p.student_user_id = $1 AND ($2 = '' OR mp.state = $2)
+         ORDER BY mp.id DESC LIMIT $3 OFFSET $4`,
+        [user.id, state, request.pageLimit ?? 20, request.pageOffset ?? 0]
       );
-      response.json(await Promise.all(result.rows.map((row) => matchDetail(client, row.id))));
+      response.json(await Promise.all(result.rows.map((row) => matchDetail(client, row.id, user.id))));
     } catch (error) { responseError(response, error, "Unable to load student matches."); }
     finally { client.release(); }
   });
@@ -494,10 +545,30 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       if (!user) return;
       const match = await findMatch(client, request.params.identifier);
       await assertMatchParticipantOrFaculty(client, match, user);
-      response.json(await matchDetail(client, match.id));
+      response.json(await matchDetail(client, match.id, user.id));
     } catch (error) { responseError(response, error, "Unable to load match."); }
     finally { client.release(); }
   });
+
+  async function updateMatchState(client, matchId) {
+    const counts = await client.query(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE response_state = 'confirmed')::int AS confirmed,
+              COUNT(*) FILTER (WHERE response_state = 'declined')::int AS declined
+       FROM match_participants WHERE match_id = $1`,
+      [matchId]
+    );
+    const summary = counts.rows[0];
+    let nextState = "partly-confirmed";
+    if (summary.declined > 0) nextState = "declined";
+    else if (summary.confirmed === summary.total) nextState = "confirmed";
+    else if (summary.confirmed === 0) nextState = "proposed";
+    await client.query(
+      `UPDATE match_proposals SET state = $1, updated_at = now() WHERE id = $2`,
+      [nextState, matchId]
+    );
+    return nextState;
+  }
 
   async function respondToMatch(request, response, responseState) {
     const client = await pool.connect();
@@ -518,6 +589,9 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       if (opportunity.lifecycle_state === "expired") {
         throw badRequest("This proposal expired before it was fully confirmed.");
       }
+      if (!["open", "matched"].includes(opportunity.lifecycle_state)) {
+        throw badRequest("This opportunity is closed and can no longer receive match responses.");
+      }
       const participant = await client.query(
         `SELECT response_state FROM match_participants
          WHERE match_id = $1 AND student_user_id = $2 FOR UPDATE`,
@@ -533,21 +607,9 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
          WHERE match_id = $2 AND student_user_id = $3`,
         [responseState, match.id, user.id]
       );
-      const counts = await client.query(
-        `SELECT COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE response_state = 'confirmed')::int AS confirmed,
-                COUNT(*) FILTER (WHERE response_state = 'declined')::int AS declined
-         FROM match_participants WHERE match_id = $1`,
-        [match.id]
-      );
-      const summary = counts.rows[0];
-      let nextState = "partly-confirmed";
-      if (summary.declined > 0) nextState = "declined";
-      else if (summary.confirmed === summary.total) nextState = "confirmed";
-      await client.query(
-        `UPDATE match_proposals SET state = $1, updated_at = now() WHERE id = $2`,
-        [nextState, match.id]
-      );
+      const nextState = await updateMatchState(client, match.id);
+      const action = responseState === "confirmed" ? "Match confirmation" : "Match declined";
+      await auditChange(client, user.id, action, match.fixture_id || match.id, match.state, nextState);
       if (nextState === "confirmed") {
         await recordLifecycle(
           client,
@@ -559,7 +621,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
         );
       }
       await client.query("COMMIT");
-      response.json(await matchDetail(client, match.id));
+      response.json(await matchDetail(client, match.id, user.id));
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       responseError(response, error, "Unable to record match response.");
@@ -572,6 +634,69 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
   app.post("/api/matches/:identifier/decline", (request, response) =>
     respondToMatch(request, response, "declined")
   );
+
+  app.post("/api/matches/:identifier/correct-confirmation", async (request, response) => {
+    const client = await pool.connect();
+    try {
+      const user = await requireUser(request, response);
+      if (!user) return;
+      await client.query("BEGIN");
+      const match = await findMatch(client, request.params.identifier, true);
+      const participant = await client.query(
+        `SELECT p.response_state, p.responded_at::text AS previous_confirmed_at,
+                sp.fixture_id, sp.display_name
+         FROM match_participants p
+         JOIN student_profiles sp ON sp.user_id = p.student_user_id
+         WHERE p.match_id = $1 AND p.student_user_id = $2 FOR UPDATE OF p`,
+        [match.id, user.id]
+      );
+      const vote = participant.rows[0];
+      if (!vote) throw forbidden("Only an invited student can correct their own confirmation.");
+      if (vote.response_state !== "confirmed" || !["confirmed", "partly-confirmed"].includes(match.state)) {
+        throw Object.assign(new Error("There is no active confirmation of yours to correct."), { status: 409 });
+      }
+      const suppliedReason = request.body?.reason;
+      const reason = text(suppliedReason);
+      if ((suppliedReason !== undefined && typeof suppliedReason !== "string") || reason.length > 500) {
+        throw badRequest("The optional correction reason must be text of up to 500 characters.");
+      }
+
+      const opportunity = await findOpportunity(client, match.opportunity_id, true);
+      const run = await currentRun(client, opportunity.id, true);
+      await client.query(
+        `UPDATE match_participants SET response_state = 'pending', responded_at = NULL
+         WHERE match_id = $1 AND student_user_id = $2`,
+        [match.id, user.id]
+      );
+      const nextState = await updateMatchState(client, match.id);
+      await client.query(
+        `INSERT INTO match_confirmation_corrections
+          (match_id, actor_user_id, actor_fixture_id, actor_name, from_state, to_state, previous_confirmed_at, reason)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [match.id, user.id, vote.fixture_id, vote.display_name, match.state, nextState, vote.previous_confirmed_at, reason]
+      );
+
+      await auditChange(client, user.id, "Match confirmation corrected", match.fixture_id || match.id, match.state, nextState);
+      // Only a current run whose availability depends on this confirmation changes.
+      // Completed work and the participants' independent outcome consent remain intact.
+      if (opportunity.lifecycle_state === "matched" && (run?.id ?? null) === match.run_id
+          && !(await hasConfirmedMatch(client, opportunity.id, match.run_id))) {
+        const deadline = run?.application_deadline || opportunity.application_deadline;
+        const expired = deadline && deadline < await evaluationDate(client);
+        const state = expired ? "expired" : "open";
+        const explanation = expired
+          ? "The match confirmation was corrected and the application deadline has passed."
+          : "The match confirmation was corrected and the opportunity is available again.";
+        await recordLifecycle(client, opportunity, run, state, explanation, user.id);
+      }
+      const updated = await matchDetail(client, match.id, user.id);
+      await client.query("COMMIT");
+      response.json(updated);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      responseError(response, error, "Unable to correct match confirmation.");
+    } finally { client.release(); }
+  });
 
   /* R3-04: a faculty member can withdraw an unconfirmed proposal without
      deleting the opportunity or the match record. */
@@ -593,7 +718,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
         [match.id]
       );
       await client.query("COMMIT");
-      response.json(await matchDetail(client, match.id));
+      response.json(await matchDetail(client, match.id, actor.user.id));
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       responseError(response, error, "Unable to withdraw match proposal.");
@@ -626,7 +751,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
          WHERE id = $1`,
         [match.opportunity_id]
       );
-      response.json(await matchDetail(client, match.id));
+      response.json(await matchDetail(client, match.id, actor.user.id));
     } catch (error) { responseError(response, error, "Unable to record partner agreement."); }
     finally { client.release(); }
   });
@@ -648,8 +773,8 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       if (!(await canManageOpportunity(client, actor.user, actor.faculty, opportunity.id))) {
         throw forbidden("Only an opportunity faculty manager or staff can change this lifecycle state.");
       }
-      if (requestedState === "open" && !["expired", "withdrawn"].includes(opportunity.lifecycle_state)) {
-        throw badRequest("Only an expired or withdrawn opportunity can be restored to active availability.");
+      if (requestedState === "open" && !["expired", "withdrawn", "completed", "archived"].includes(opportunity.lifecycle_state)) {
+        throw badRequest("Only an expired, withdrawn, completed, or archived opportunity can be restored to active availability.");
       }
       if (requestedState === "open" && await hasConfirmedMatch(client, opportunity.id, run?.id || null)) {
         throw badRequest("A confirmed match must be completed or otherwise resolved before reopening this opportunity.");
@@ -885,10 +1010,10 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
     };
   }
 
-  app.get("/api/showcase", async (_request, response) => {
+  app.get("/api/showcase", async (request, response) => {
     try {
       const query = publicShowcaseQuery();
-      const result = await pool.query(query.sql, query.values);
+      const result = await pool.query(`${query.sql} LIMIT $1 OFFSET $2`, [request.pageLimit ?? 20, request.pageOffset ?? 0]);
       response.json(result.rows);
     } catch (error) { responseError(response, error, "Unable to load showcase."); }
   });
@@ -939,15 +1064,16 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       if (!user) return;
       const result = await client.query(
         `SELECT DISTINCT oo.id, oo.fixture_id, oo.summary, oo.completed_on, oo.links,
-                oo.faculty_confirmed_by, io.submission_id AS opportunity_fixture_id,
+                oo.faculty_confirmed_by, op.public_consent AS my_public_consent,
+                op.profile_visible AS my_profile_visible, io.submission_id AS opportunity_fixture_id,
                 io.title AS opportunity_title
          FROM opportunity_outcomes oo
          JOIN industry_opportunities io ON io.id = oo.opportunity_id
          JOIN outcome_participants op ON op.outcome_id = oo.id
          LEFT JOIN faculty f ON f.id = op.faculty_id
          WHERE op.student_user_id = $1 OR f.user_id = $1
-         ORDER BY oo.completed_on DESC, oo.id DESC`,
-        [user.id]
+         ORDER BY oo.completed_on DESC, oo.id DESC LIMIT $2 OFFSET $3`,
+        [user.id, request.pageLimit ?? 20, request.pageOffset ?? 0]
       );
       response.json(result.rows);
     } catch (error) { responseError(response, error, "Unable to load your outcomes."); }
@@ -1040,7 +1166,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       if (!actor) return;
       await client.query("BEGIN");
       const outcome = await client.query(
-        `SELECT id FROM opportunity_outcomes WHERE id::text = $1 OR fixture_id = $1 FOR UPDATE`,
+        `SELECT id, fixture_id, faculty_confirmed_by FROM opportunity_outcomes WHERE id::text = $1 OR fixture_id = $1 FOR UPDATE`,
         [text(request.params.identifier)]
       );
       if (!outcome.rows[0]) throw notFound("Outcome not found.");
@@ -1050,13 +1176,17 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
         [outcome.rows[0].id, actor.faculty.id]
       );
       if (!participation.rows[0]) throw forbidden("Only a participating verified faculty member can confirm this outcome.");
-      await client.query(
-        `UPDATE opportunity_outcomes
-         SET faculty_confirmed_by = $1, faculty_confirmed_at = now(), updated_at = now()
-         WHERE id = $2`,
-        [actor.faculty.id, outcome.rows[0].id]
-      );
-      await refreshCompletedOutcomeReason(client, outcome.rows[0].id, actor.user.id);
+      const record = outcome.rows[0];
+      if (!record.faculty_confirmed_by) {
+        const before = await outcomePublication(client, record.id);
+        await client.query(
+          `UPDATE opportunity_outcomes SET faculty_confirmed_by = $1, faculty_confirmed_at = now(), updated_at = now()
+           WHERE id = $2`,
+          [actor.faculty.id, record.id]
+        );
+        await auditChange(client, actor.user.id, "Outcome confirmation", record.fixture_id || record.id, "unconfirmed", "confirmed");
+        await refreshOutcomePublication(client, record, before, actor.user.id);
+      }
       await client.query("COMMIT");
       response.json({ id: outcome.rows[0].id, faculty_confirmed: true });
     } catch (error) {
@@ -1073,19 +1203,24 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       if (!user) return;
       await client.query("BEGIN");
       const outcome = await client.query(
-        "SELECT id FROM opportunity_outcomes WHERE id::text = $1 OR fixture_id = $1 FOR UPDATE",
+        "SELECT id, fixture_id, faculty_confirmed_by FROM opportunity_outcomes WHERE id::text = $1 OR fixture_id = $1 FOR UPDATE",
         [text(request.params.identifier)]
       );
       if (!outcome.rows[0]) throw notFound("Outcome not found.");
       const participant = await isOutcomeParticipant(client, outcome.rows[0].id, user.id);
       if (!participant) throw forbidden("Only an outcome participant can set consent.");
-      await client.query(
-        "UPDATE outcome_participants SET public_consent = $1 WHERE id = $2",
-        [request.body.public_consent === true, participant.id]
-      );
-      await refreshCompletedOutcomeReason(client, outcome.rows[0].id, user.id);
+      const consent = request.body?.public_consent;
+      if (typeof consent !== "boolean") throw badRequest("Choose whether to allow public sharing.");
+      if (participant.public_consent !== consent) {
+        const record = outcome.rows[0];
+        const before = await outcomePublication(client, record.id);
+        await client.query("UPDATE outcome_participants SET public_consent = $1 WHERE id = $2", [consent, participant.id]);
+        await auditChange(client, user.id, "Outcome consent", record.fixture_id || record.id,
+          participant.public_consent ? "granted" : "withheld", consent ? "granted" : "withheld");
+        await refreshOutcomePublication(client, record, before, user.id);
+      }
       await client.query("COMMIT");
-      response.json({ public_consent: request.body.public_consent === true });
+      response.json({ public_consent: consent });
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       responseError(response, error, "Unable to update outcome consent.");
@@ -1100,8 +1235,9 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
     try {
       const user = await requireUser(request, response);
       if (!user) return;
+      await client.query("BEGIN");
       const outcome = await client.query(
-        "SELECT id FROM opportunity_outcomes WHERE id::text = $1 OR fixture_id = $1",
+        "SELECT id, fixture_id FROM opportunity_outcomes WHERE id::text = $1 OR fixture_id = $1 FOR UPDATE",
         [text(request.params.identifier)]
       );
       if (!outcome.rows[0]) throw notFound("Outcome not found.");
@@ -1109,13 +1245,19 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       if (!participant || participant.participant_kind !== "student") {
         throw forbidden("Only a participating student can set their profile visibility.");
       }
-      const visible = request.body.profile_visible !== false;
-      await client.query(
-        "UPDATE outcome_participants SET profile_visible = $1 WHERE id = $2",
-        [visible, participant.id]
-      );
+      const visible = request.body?.profile_visible;
+      if (typeof visible !== "boolean") throw badRequest("Choose whether to show the outcome on your profile.");
+      if (participant.profile_visible !== visible) {
+        await client.query("UPDATE outcome_participants SET profile_visible = $1 WHERE id = $2", [visible, participant.id]);
+        await auditChange(client, user.id, "Outcome profile visibility", outcome.rows[0].fixture_id || outcome.rows[0].id,
+          participant.profile_visible ? "shown" : "hidden", visible ? "shown" : "hidden");
+      }
+      await client.query("COMMIT");
       response.json({ profile_visible: visible });
-    } catch (error) { responseError(response, error, "Unable to update profile visibility."); }
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      responseError(response, error, "Unable to update profile visibility.");
+    }
     finally { client.release(); }
   });
 };

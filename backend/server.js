@@ -7,6 +7,7 @@ const { Pool } = require("pg");
 const registerR2Routes = require("./r2-routes");
 const registerR3Routes = require("./r3-routes");
 const registerR4Routes = require("./r4-routes");
+const registerFinalRoutes = require("./final-routes");
 
 if (!process.env.DATABASE_URL) {
   console.error("DATABASE_URL is required.");
@@ -16,7 +17,14 @@ if (!process.env.DATABASE_URL) {
 const app = express();
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "100kb" }));
+app.use((request, response, next) => {
+  const limit = Math.min(40, Math.max(1, Number.parseInt(request.query.limit, 10) || 20));
+  request.pageLimit = limit;
+  request.pageOffset = Math.max(0, Number.parseInt(request.query.offset, 10) || 0);
+  response.setHeader("X-Page-Limit", String(limit));
+  next();
+});
 
 const isLocalDatabase = process.env.DATABASE_URL.includes("localhost");
 
@@ -101,6 +109,8 @@ async function isAuthenticated(request) {
   const user = await getAuthenticatedUser(request);
   return user !== null;
 }
+
+registerFinalRoutes(app, { pool, getAuthenticatedUser });
 
 /*
  * Authentication: request challenge
@@ -316,6 +326,8 @@ app.get("/api/me", async (request, response, next) => {
         public_profile,
         verified_faculty,
         inquiry_preference,
+        account_status,
+        external_links,
         bio
       FROM faculty
       WHERE user_id = $1
@@ -375,17 +387,19 @@ app.get("/api/health", async (_request, response) => {
  */
 app.get("/api/faculty", async (request, response, next) => {
   try {
-    const authenticated = await isAuthenticated(request);
+    const viewer = await getAuthenticatedUser(request);
+    const authenticated = Boolean(viewer?.is_admin);
     const area = request.query.area;
 
     const conditions = [
       "f.verified_faculty = TRUE",
+      "f.account_status = 'active'",
     ];
 
     const values = [];
 
     if (!authenticated) {
-      conditions.push("f.public_profile = TRUE");
+      conditions.push(`(f.public_profile = TRUE OR f.user_id = ${Number(viewer?.id) || 0})`);
     }
 
     if (area) {
@@ -409,7 +423,9 @@ app.get("/api/faculty", async (request, response, next) => {
         f.fixture_id,
         f.display_name,
         f.bio,
+        f.external_links,
         f.inquiry_preference,
+        f.account_status,
         f.public_profile,
         COALESCE(
           ARRAY_AGG(DISTINCT ra.name)
@@ -427,9 +443,11 @@ app.get("/api/faculty", async (request, response, next) => {
         f.fixture_id,
         f.display_name,
         f.bio,
+        f.external_links,
         f.inquiry_preference,
         f.public_profile
-      ORDER BY f.display_name
+      ORDER BY f.display_name, f.id
+      LIMIT ${request.pageLimit} OFFSET ${request.pageOffset}
       `,
       values
     );
@@ -452,7 +470,8 @@ registerR4Routes(app, { pool, getAuthenticatedUser });
  */
 app.get("/api/faculty/:fixtureId", async (request, response, next) => {
   try {
-    const authenticated = await isAuthenticated(request);
+    const viewer = await getAuthenticatedUser(request);
+    const authenticated = Boolean(viewer?.is_admin);
 
     const result = await pool.query(
       `
@@ -460,7 +479,9 @@ app.get("/api/faculty/:fixtureId", async (request, response, next) => {
         f.fixture_id,
         f.display_name,
         f.bio,
+        f.external_links,
         f.inquiry_preference,
+        f.account_status,
         f.public_profile,
         COALESCE(
           ARRAY_AGG(DISTINCT ra.name)
@@ -474,16 +495,17 @@ app.get("/api/faculty/:fixtureId", async (request, response, next) => {
         ON ra.id = fra.research_area_id
       WHERE f.fixture_id = $1
         AND f.verified_faculty = TRUE
-        AND ($2 = TRUE OR f.public_profile = TRUE)
+        AND ($2 = TRUE OR f.public_profile = TRUE OR f.user_id = $3)
       GROUP BY
         f.id,
         f.fixture_id,
         f.display_name,
         f.bio,
+        f.external_links,
         f.inquiry_preference,
         f.public_profile
       `,
-      [request.params.fixtureId, authenticated]
+      [request.params.fixtureId, authenticated, viewer?.id || null]
     );
 
     if (result.rows.length === 0) {
@@ -503,17 +525,19 @@ app.get("/api/faculty/:fixtureId", async (request, response, next) => {
  */
 app.get("/api/projects", async (request, response, next) => {
   try {
-    const authenticated = await isAuthenticated(request);
+    const viewer = await getAuthenticatedUser(request);
+    const authenticated = Boolean(viewer?.is_admin);
 
     const conditions = [
       "p.status = 'published'",
       "f.verified_faculty = TRUE",
+      "f.account_status = 'active'",
     ];
 
     const values = [];
 
     if (!authenticated) {
-      conditions.push("f.public_profile = TRUE");
+      conditions.push(`(f.public_profile = TRUE OR f.user_id = ${Number(viewer?.id) || 0})`);
     }
 
     if (request.query.area) {
@@ -553,6 +577,7 @@ app.get("/api/projects", async (request, response, next) => {
         f.fixture_id AS faculty_fixture_id,
         f.display_name AS faculty_name,
         f.inquiry_preference,
+        f.account_status AS faculty_account_status,
         COALESCE(
           ARRAY_AGG(DISTINCT ra.name)
           FILTER (WHERE ra.name IS NOT NULL),
@@ -576,8 +601,9 @@ app.get("/api/projects", async (request, response, next) => {
         p.status,
         f.fixture_id,
         f.display_name,
-        f.inquiry_preference
-      ORDER BY p.title
+        f.inquiry_preference, f.account_status
+      ORDER BY p.title, p.id
+      LIMIT ${request.pageLimit} OFFSET ${request.pageOffset}
       `,
       values
     );
@@ -644,7 +670,8 @@ app.get("/api/projects/mine", async (request, response) => {
  */
 app.get("/api/projects/:fixtureId", async (request, response, next) => {
   try {
-    const authenticated = await isAuthenticated(request);
+    const viewer = await getAuthenticatedUser(request);
+    const authenticated = Boolean(viewer?.is_admin);
 
     const result = await pool.query(
       `
@@ -657,9 +684,10 @@ app.get("/api/projects/:fixtureId", async (request, response, next) => {
         p.status,
        f.fixture_id AS faculty_fixture_id,
 f.display_name AS faculty_name,
-u.email AS faculty_email,
+NULL::text AS faculty_email,
 f.bio AS faculty_bio,
 f.inquiry_preference,
+        f.account_status,
         f.public_profile,
         COALESCE(
           ARRAY_AGG(DISTINCT ra.name)
@@ -678,7 +706,7 @@ LEFT JOIN project_research_areas pra
       WHERE p.fixture_id = $1
         AND p.status = 'published'
         AND f.verified_faculty = TRUE
-        AND ($2 = TRUE OR f.public_profile = TRUE)
+        AND ($2 = TRUE OR f.public_profile = TRUE OR f.user_id = $3)
       GROUP BY
         p.id,
         p.fixture_id,
@@ -692,10 +720,11 @@ LEFT JOIN project_research_areas pra
         u.email,
 
         f.bio,
+        f.external_links,
         f.inquiry_preference,
         f.public_profile
       `,
-      [request.params.fixtureId, authenticated]
+      [request.params.fixtureId, authenticated, viewer?.id || null]
     );
 
     if (result.rows.length === 0) {
@@ -1293,7 +1322,8 @@ app.patch("/api/staff/faculty/:fixtureId/verify", async (request, response) => {
  */
 app.get("/api/faculty/:fixtureId/contact", async (request, response) => {
   try {
-    const authenticated = await isAuthenticated(request);
+    const viewer = await getAuthenticatedUser(request);
+    const authenticated = Boolean(viewer?.is_admin);
 
     const result = await pool.query(
       `
@@ -1307,9 +1337,10 @@ app.get("/api/faculty/:fixtureId/contact", async (request, response) => {
         ON u.id = f.user_id
       WHERE f.fixture_id = $1
         AND f.verified_faculty = TRUE
-        AND ($2 = TRUE OR f.public_profile = TRUE)
+        AND f.account_status = 'active' AND f.inquiry_preference <> 'none'
+        AND ($2 = TRUE OR f.public_profile = TRUE OR f.user_id = $3)
       `,
-      [request.params.fixtureId, authenticated]
+      [request.params.fixtureId, authenticated, viewer?.id || null]
     );
 
     if (result.rows.length === 0) {

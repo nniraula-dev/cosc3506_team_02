@@ -19,7 +19,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
     }
     const result = await pool.query(
       `SELECT id, fixture_id, display_name, public_profile
-       FROM faculty WHERE user_id = $1 AND verified_faculty = TRUE`,
+       FROM faculty WHERE user_id = $1 AND verified_faculty = TRUE AND account_status = 'active'`,
       [user.id]
     );
     if (!result.rows[0]) {
@@ -51,7 +51,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
     const subscribers = await client.query(
       `SELECT DISTINCT s.faculty_id
        FROM faculty_opportunity_subscriptions s
-       JOIN faculty f ON f.id = s.faculty_id AND f.verified_faculty = TRUE
+       JOIN faculty f ON f.id = s.faculty_id AND f.verified_faculty = TRUE AND f.account_status = 'active'
        LEFT JOIN faculty_opportunity_subscription_areas sa ON sa.faculty_id = s.faculty_id
        WHERE s.subscribe_all = TRUE OR sa.research_area_id = ANY($1::int[])`,
       [areaIds]
@@ -72,7 +72,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
     // The explicit expiry_exception is created only by the authorized R3-13
     // restore operation, preserving the original deadline in history.
     const currentlyAvailable = `
-      o.lifecycle_state = 'open'
+      o.lifecycle_state = 'open' AND NOT o.supervision_paused
       AND (
         o.r3_schedule_required = FALSE
         OR (o.target_term IS NOT NULL AND o.application_deadline IS NOT NULL)
@@ -115,7 +115,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
       : `o.status = 'supervised' AND ${currentlyAvailable} AND EXISTS (
           SELECT 1 FROM industry_opportunity_supervisors public_ios
           JOIN faculty public_f ON public_f.id = public_ios.faculty_id
-          WHERE public_ios.opportunity_id = o.id AND public_f.public_profile = TRUE
+          WHERE public_ios.opportunity_id = o.id AND public_f.public_profile = TRUE AND public_f.account_status = 'active'
         )`;
     // R4 keeps external opportunities in ordinary discovery without applying
     // local supervisor, lifecycle, or term-expiry rules to a provider-owned
@@ -128,7 +128,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
         COALESCE(json_agg(DISTINCT jsonb_build_object(
           'fixture_id', f.fixture_id, 'display_name', f.display_name,
           'public_profile', f.public_profile
-        )) FILTER (WHERE f.id IS NOT NULL), '[]') AS supervisors,
+        )) FILTER (WHERE f.id IS NOT NULL AND f.public_profile=TRUE), '[]') AS supervisors,
         0::int AS external_support_count,
         NULL::text AS external_source_key, NULL::text AS external_source_name,
         NULL::text AS authoritative_url, NULL::text AS external_status,
@@ -137,7 +137,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
         '[]'::jsonb AS changed_fields
       FROM industry_opportunities o
       JOIN industry_opportunity_supervisors ios ON ios.opportunity_id = o.id
-      JOIN faculty f ON f.id = ios.faculty_id AND f.verified_faculty = TRUE
+      JOIN faculty f ON f.id = ios.faculty_id AND f.verified_faculty = TRUE AND f.account_status = 'active'
       LEFT JOIN industry_opportunity_areas oa ON oa.opportunity_id = o.id
       LEFT JOIN research_areas ra ON ra.id = oa.research_area_id
       WHERE o.source_type IN ('industry', 'faculty') AND ${visibility}
@@ -209,7 +209,16 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
            VALUES ($1, $2)`, [opportunity.id, area.id]
         );
       }
-      await recordNotifications(client, opportunity.id, title, areas.map((area) => area.id));
+      await client.query("SAVEPOINT delivery");
+      try {
+        const setting = await client.query("SELECT simulate_notification_failure FROM final_operations WHERE singleton=TRUE");
+        if (setting.rows[0]?.simulate_notification_failure) throw new Error("simulated");
+        await recordNotifications(client, opportunity.id, title, areas.map((area) => area.id));
+        await client.query("UPDATE final_operations SET delivered_count=delivered_count+1 WHERE singleton=TRUE");
+      } catch {
+        await client.query("ROLLBACK TO SAVEPOINT delivery");
+        await client.query("UPDATE final_operations SET failed_count=failed_count+1,last_failure_at=now() WHERE singleton=TRUE");
+      }
       await client.query("COMMIT");
       response.status(201).json({
         submission_id: opportunity.submission_id,
@@ -229,14 +238,16 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
   /* Student/public discovery intentionally excludes partner and coordination data. */
   app.get("/api/opportunities", async (request, response, next) => {
     try {
-      const authenticated = Boolean(await getAuthenticatedUser(request));
+      const user = await getAuthenticatedUser(request);
+      const authenticated = Boolean(user?.is_admin);
       const values = [];
       let sql = `SELECT * FROM (${visibleOpportunityQuery(authenticated)}) visible`;
       if (request.query.area) {
         values.push(request.query.area);
         sql += " WHERE $1 = ANY(areas)";
       }
-      sql += " ORDER BY created_at DESC";
+      if (request.query.source_type === "external") sql += request.query.area ? " AND source_type='external'" : " WHERE source_type='external'";
+      sql += ` ORDER BY created_at DESC, id DESC LIMIT ${request.pageLimit} OFFSET ${request.pageOffset}`;
       const result = await pool.query(sql, values);
       response.json(result.rows);
     } catch (error) { next(error); }
@@ -244,7 +255,8 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
 
   app.get("/api/opportunities/:id", async (request, response, next) => {
     try {
-      const authenticated = Boolean(await getAuthenticatedUser(request));
+      const user = await getAuthenticatedUser(request);
+      const authenticated = Boolean(user?.is_admin);
       const result = await pool.query(
         `SELECT * FROM (${visibleOpportunityQuery(authenticated)}) visible WHERE id = $1`,
         [request.params.id]
@@ -257,13 +269,15 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
   /* Faculty-only queue includes the private partner contact and coordination state. */
   app.get("/api/faculty/opportunities", async (request, response) => {
     try {
-      await verifiedFaculty(request, response);
-      if (response.headersSent) return;
+      const faculty = await verifiedFaculty(request, response);
+      if (!faculty) return;
       const result = await pool.query(
-        `SELECT o.id, o.submission_id, o.organisation_name, o.contact_name, o.contact_email,
-          o.title, o.description, o.source_type, o.capacity, o.status, o.engagement_state,
-          lead.fixture_id AS engagement_faculty_fixture_id,
-          lead.display_name AS engagement_faculty_name,
+        `SELECT o.id, o.submission_id, o.organisation_name,
+          CASE WHEN EXISTS (SELECT 1 FROM industry_opportunity_supervisors own WHERE own.opportunity_id=o.id AND own.faculty_id=$1) THEN o.contact_name ELSE NULL END AS contact_name,
+          CASE WHEN EXISTS (SELECT 1 FROM industry_opportunity_supervisors own WHERE own.opportunity_id=o.id AND own.faculty_id=$1) THEN o.contact_email ELSE NULL END AS contact_email,
+          o.title, o.description, o.source_type, o.capacity, o.status, CASE WHEN EXISTS (SELECT 1 FROM industry_opportunity_supervisors own WHERE own.opportunity_id=o.id AND own.faculty_id=$1) THEN o.engagement_state ELSE NULL END AS engagement_state,
+          CASE WHEN lead.id=$1 THEN lead.fixture_id ELSE NULL END AS engagement_faculty_fixture_id,
+          CASE WHEN lead.id=$1 THEN lead.display_name ELSE NULL END AS engagement_faculty_name,
           COUNT(DISTINCT ios.faculty_id)::int AS willingness_count,
           COALESCE(array_agg(DISTINCT ra.name) FILTER (WHERE ra.name IS NOT NULL), '{}') AS areas
          FROM industry_opportunities o
@@ -272,8 +286,11 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
          LEFT JOIN industry_opportunity_areas oa ON oa.opportunity_id = o.id
          LEFT JOIN research_areas ra ON ra.id = oa.research_area_id
          WHERE o.source_type IN ('industry', 'faculty')
+           AND (CASE WHEN $2='mine' THEN EXISTS(SELECT 1 FROM industry_opportunity_supervisors own WHERE own.opportunity_id=o.id AND own.faculty_id=$1)
+             WHEN $2='awaiting' THEN o.lifecycle_state='open' AND NOT o.supervision_paused AND NOT EXISTS(SELECT 1 FROM industry_opportunity_supervisors own WHERE own.opportunity_id=o.id AND own.faculty_id=$1)
+             ELSE TRUE END)
          GROUP BY o.id, lead.fixture_id, lead.display_name
-         ORDER BY o.created_at DESC`
+         ORDER BY o.created_at DESC LIMIT ${request.pageLimit} OFFSET ${request.pageOffset}`, [faculty.id, request.query.scope || "all"]
       );
       response.json(result.rows);
     } catch (error) { response.status(500).json({ error: "Unable to load faculty opportunities." }); }
@@ -334,10 +351,10 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
       const result = await pool.query(
         `UPDATE industry_opportunities
          SET engagement_state = $1, engagement_faculty_id = $2, updated_at = now()
-         WHERE id = $3 AND source_type <> 'external' RETURNING engagement_state`,
+         WHERE id = $3 AND EXISTS (SELECT 1 FROM industry_opportunity_supervisors own WHERE own.opportunity_id=industry_opportunities.id AND own.faculty_id=$2) AND (engagement_faculty_id IS NULL OR engagement_faculty_id=$2) AND source_type <> 'external' RETURNING engagement_state`,
         [state, faculty.id, request.params.id]
       );
-      if (!result.rows[0]) return response.status(404).json({ error: "Opportunity not found." });
+      if (!result.rows[0]) return response.status(403).json({ error: "Only the supervising coordinator can change this engagement." });
       response.json({ engagement_state: state, engagement_faculty: faculty.display_name });
     } catch (error) { response.status(500).json({ error: "Unable to update engagement." }); }
   });
@@ -394,7 +411,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
       const result = await pool.query(
         `SELECT n.id, n.message, n.created_at, n.read_at, o.id AS opportunity_id, o.title
          FROM faculty_notifications n JOIN industry_opportunities o ON o.id = n.opportunity_id
-         WHERE n.faculty_id = $1 ORDER BY n.created_at DESC`, [faculty.id]
+         WHERE n.faculty_id = $1 ORDER BY n.created_at DESC LIMIT 20`, [faculty.id]
       );
       response.json(result.rows);
     } catch (error) { response.status(500).json({ error: "Unable to load notifications." }); }

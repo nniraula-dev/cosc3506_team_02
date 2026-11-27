@@ -77,7 +77,7 @@ test("R3 lifecycle expiry, restoration, and renewal remain auditable", () => {
   // Restoring an expired/withdrawn record leaves a trace and cannot reopen an
   // opportunity that still has a confirmed match. Renewal creates a new run
   // while retaining the original opportunity identity and past runs.
-  assert.match(routes, /Only an expired or withdrawn opportunity can be restored to active availability/);
+  assert.match(routes, /Only an expired, withdrawn, completed, or archived opportunity can be restored to active availability/);
   assert.match(routes, /A confirmed match must be completed or otherwise resolved before reopening this opportunity/);
   assert.match(routes, /INSERT INTO opportunity_lifecycle_events/);
   assert.match(routes, /UPDATE opportunity_runs SET is_current = FALSE/);

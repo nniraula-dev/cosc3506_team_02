@@ -169,7 +169,7 @@ module.exports = function registerR4Routes(app, { pool, getAuthenticatedUser }) 
     const result = await client.query(
       `SELECT id, fixture_id, display_name
        FROM faculty
-       WHERE user_id = $1 AND verified_faculty = TRUE`,
+       WHERE user_id = $1 AND verified_faculty = TRUE AND account_status = 'active'`,
       [user.id]
     );
     if (!result.rows[0]) {

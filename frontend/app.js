@@ -153,13 +153,21 @@ function jsonOptions(body) {
   };
 }
 
-function contactAction(facultyFixtureId) {
-  if (!facultyFixtureId) return "";
+function isAway(person) {
+  return ["departed", "graduated"].includes(person.account_status || person.faculty_account_status);
+}
+
+function availabilityText(person) {
+  return isAway(person) ? "No longer available for inquiries" : escapeHtml(inquiryText(person.inquiry_preference));
+}
+
+function contactAction(facultyFixtureId, person) {
+  if (!facultyFixtureId || isAway(person) || person.inquiry_preference === "none") return "";
   return `<p class="actions"><button type="button" class="secondary" data-contact-faculty="${escapeHtml(facultyFixtureId)}">Show faculty contact</button><span class="meta" data-contact-result aria-live="polite"></span></p>`;
 }
 
 function projectCard(project) {
-  return `<article class="card"><p class="eyebrow">Faculty project</p><h3>${escapeHtml(project.title)}</h3><p>${escapeHtml(project.description || "No project description provided.")}</p><p class="meta"><strong>Faculty:</strong> ${escapeHtml(project.faculty_name)}</p><p class="meta">${escapeHtml(project.student_level)} · ${escapeHtml(project.term)}</p><div>${tags(project.areas)}</div><p class="preference">${escapeHtml(inquiryText(project.inquiry_preference))}</p>${contactAction(project.faculty_fixture_id)}</article>`;
+  return `<article class="card"><p class="eyebrow">Faculty project</p><h3>${escapeHtml(project.title)}</h3><p>${escapeHtml(project.description || "No project description provided.")}</p><p class="meta"><strong>Faculty:</strong> ${escapeHtml(project.faculty_name)}</p><p class="meta">${escapeHtml(project.student_level)} · ${escapeHtml(project.term)}</p><div>${tags(project.areas)}</div><p class="preference">${availabilityText(project)}</p>${contactAction(project.faculty_fixture_id, project)}</article>`;
 }
 
 function externalOpportunityCard(item) {
@@ -233,45 +241,81 @@ function showcaseCard(outcome) {
   return `<article class="card showcase-card"><p class="eyebrow">Completed work</p><h3>${escapeHtml(outcome.opportunity_title)}</h3><p>${escapeHtml(outcome.summary)}</p><p class="meta"><strong>Completed:</strong> ${dateText(outcome.completed_on)}</p><p class="meta"><strong>Faculty:</strong> ${peopleWithProfileLinks(outcome.faculty, "faculty")}</p><p class="meta"><strong>Students:</strong> ${peopleWithProfileLinks(outcome.students, "student")}</p>${links ? `<p class="meta"><strong>Links:</strong> ${links}</p>` : ""}</article>`;
 }
 
-async function loadShowcase() {
+const pageSize = 10;
+const pageOffsets = new Map();
+const pageRequests = new Map();
+
+async function pagedList(id, path, filters, renderItems, emptyText, bind) {
+  const root = $("#" + id);
+  const pager = $("#" + id + "-pages");
+  const offset = pageOffsets.get(id) || 0;
+  const parameters = new URLSearchParams({ ...filters, offset, limit: pageSize + 1 });
+  const current = Symbol();
+  const session = token();
+  pageRequests.set(id, current);
+  const isCurrent = () => pageRequests.get(id) === current && token() === session;
+  root.setAttribute("aria-busy", "true");
   try {
-    const outcomes = await request("/api/showcase");
-    $("#showcase").innerHTML = outcomes.length
-      ? outcomes.map(showcaseCard).join("")
-      : '<p class="empty">No completed work is publicly displayable yet.</p>';
-  } catch {
-    $("#showcase").innerHTML = '<p class="empty">The completed-work showcase is temporarily unavailable.</p>';
+    const rows = await request(path + "?" + parameters);
+    if (!isCurrent()) return;
+    if (!rows.length && offset) {
+      pageOffsets.set(id, offset - pageSize);
+      return pagedList(id, path, filters, renderItems, emptyText, bind);
+    }
+    const visible = rows.slice(0, pageSize);
+    const content = visible.length ? await renderItems(visible) : `<p class="empty">${escapeHtml(emptyText)}</p>`;
+    if (!isCurrent()) return;
+    root.innerHTML = content;
+    pager.hidden = offset === 0 && rows.length <= pageSize;
+    pager.innerHTML = `<button type="button" class="secondary" data-step="-1" ${offset === 0 ? "disabled" : ""}>Previous</button>
+      <span aria-live="polite">Page ${offset / pageSize + 1}</span>
+      <button type="button" class="secondary" data-step="1" ${rows.length <= pageSize ? "disabled" : ""}>Next</button>`;
+    pager.querySelectorAll("button").forEach((button) => {
+      button.addEventListener("click", async () => {
+        pageOffsets.set(id, offset + Number(button.dataset.step) * pageSize);
+        await pagedList(id, path, filters, renderItems, emptyText, bind);
+        root.tabIndex = -1;
+        root.focus();
+      });
+    });
+    if (bind) bind(root);
+  } catch (error) {
+    if (!isCurrent()) return;
+    root.innerHTML = `<p class="error">${escapeHtml(error.message)}</p><button type="button" class="secondary">Try again</button>`;
+    pager.hidden = true;
+    root.querySelector("button").addEventListener("click", () => pagedList(id, path, filters, renderItems, emptyText, bind));
+  } finally {
+    if (isCurrent()) root.removeAttribute("aria-busy");
   }
+}
+
+async function loadShowcase() {
+  await pagedList("showcase", "/api/showcase", {}, rows => rows.map(showcaseCard).join(""), "No completed work is publicly displayable yet.");
+}
+
+function facultyCard(person) {
+  const links = (person.external_links || []).map(url => safeExternalLink(url, url)).filter(Boolean);
+  return `<article class="card faculty-card"><h3>${publicProfileLink(person, "faculty")}</h3>
+    <p>${escapeHtml(person.bio || "Faculty research information available.")}</p><div>${tags(person.areas)}</div>
+    <p class="preference">${availabilityText(person)}</p>
+    ${links.length ? `<p class="meta">Research links: ${links.join(" · ")}</p>` : ""}
+    ${contactAction(person.fixture_id, person)}</article>`;
 }
 
 async function loadDiscovery() {
   const area = $("#area").value;
-  const query = area ? `?area=${encodeURIComponent(area)}` : "";
-  try {
-    const [projects, faculty, opportunities] = await Promise.all([
-      request(`/api/projects${query}`),
-      request(`/api/faculty${query}`),
-      request(`/api/opportunities${query}`),
-    ]);
-    $("#projects").innerHTML = projects.length
-      ? projects.map(projectCard).join("")
-      : '<p class="empty">No faculty projects match this filter.</p>';
-    $("#opportunities").innerHTML = opportunities.length
-      ? opportunities.map(opportunityCard).join("")
-      : '<p class="empty">No currently available supervised opportunities match this filter.</p>';
-    $("#faculty").innerHTML = faculty.length
-      ? faculty.map((person) => `<article class="card faculty-card"><h3>${publicProfileLink(person, "faculty")}</h3><p>${escapeHtml(person.bio || "Faculty research information available.")}</p><div>${tags(person.areas)}</div><p class="preference">${escapeHtml(inquiryText(person.inquiry_preference))}</p>${contactAction(person.fixture_id)}</article>`).join("")
-      : '<p class="empty">No faculty match this filter.</p>';
-    bindContactActions();
-    show($("#status"), "Opportunities loaded.");
-  } catch {
-    show($("#status"), "Could not load opportunities. Please try again shortly.", true);
-  }
-  await loadShowcase();
+  const filters = area ? { area } : {};
+  await Promise.all([
+    pagedList("projects", "/api/projects", filters, rows => rows.map(projectCard).join(""), "No faculty projects match this filter.", bindContactActions),
+    pagedList("faculty", "/api/faculty", filters, rows => rows.map(facultyCard).join(""), "No faculty match this filter.", bindContactActions),
+    pagedList("opportunities", "/api/opportunities", filters, rows => rows.map(opportunityCard).join(""), "No available opportunities match this filter."),
+    loadShowcase(),
+  ]);
+  $("#status").textContent = "";
 }
 
-function bindContactActions() {
-  document.querySelectorAll("[data-contact-faculty]").forEach((button) => {
+function bindContactActions(root) {
+  root.querySelectorAll("[data-contact-faculty]").forEach((button) => {
     button.addEventListener("click", async () => {
       const result = button.parentElement?.querySelector("[data-contact-result]");
       try {
@@ -288,7 +332,7 @@ function bindContactActions() {
 }
 
 async function refreshAfterMutation() {
-  await Promise.allSettled([loadDiscovery(), loadAuthenticatedWorkspace()]);
+  await Promise.allSettled([loadDiscovery(), loadAuthenticatedWorkspace(), loadPublicProfile()]);
 }
 
 function opportunityIdentifier(item) {
@@ -309,26 +353,74 @@ async function lifecycleFor(item) {
 }
 
 function studentList(match) {
-  return `<ul class="list-reset">${(match.students || []).map((student) => `<li><strong>${escapeHtml(student.display_name)}</strong> — ${statePill(student.response_state || "pending")}</li>`).join("")}</ul>`;
+  return `<ul class="list-reset">${(match.students || []).map((student) => `<li><strong>${escapeHtml(student.display_name)}${student.is_self ? " (you)" : ""}</strong> — ${statePill(student.response_state || "pending")}</li>`).join("")}</ul>`;
 }
 
-function studentMatchCard(match, student) {
-  const myResponse = (match.students || []).find((item) => item.fixture_id && item.fixture_id === student?.fixture_id);
+function correctionTime(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return "time unavailable";
+  const label = date.toLocaleString(undefined, {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  });
+  return `<time datetime="${date.toISOString()}">${escapeHtml(label)}</time>`;
+}
+
+function correctionHistory(match) {
+  if (!match.correction_history?.length) return "";
+  const entries = match.correction_history.map((entry) => {
+    const actor = entry.actor_name || entry.actor_fixture_id || "A student";
+    return `<li><strong>${escapeHtml(actor)}</strong> corrected their confirmation on ${correctionTime(entry.corrected_at)}.
+      <br>Student response changed from Confirmed to Pending.
+      <br>Match changed from ${escapeHtml(titleCase(entry.from_state))} to ${escapeHtml(titleCase(entry.to_state))}.
+      ${entry.previous_confirmed_at ? `<br>Originally confirmed on ${correctionTime(entry.previous_confirmed_at)}.` : ""}
+      ${entry.reason ? `<br>Reason: ${escapeHtml(entry.reason)}` : ""}</li>`;
+  });
+  return `<section><h4>Correction history</h4><ul class="list-reset">${entries.join("")}</ul></section>`;
+}
+
+function correctionForm(matchId) {
+  return `<details class="match-correction"><summary>Correct my confirmation</summary>
+    <form data-correct-match="${escapeHtml(matchId)}">
+      <p>This returns your response to Pending. The match will show Proposed if nobody else has confirmed, or Partly Confirmed if another student has confirmed.</p>
+      <label>Reason (optional)<textarea name="reason" maxlength="500" rows="2"></textarea></label>
+      <p class="meta">People who can view this match can read the reason in its correction history.</p>
+      <button type="submit" class="secondary">Change my response to Pending</button>
+      <p data-correction-result aria-live="polite"></p>
+    </form></details>`;
+}
+
+function studentMatchCard(match) {
+  const myResponse = (match.students || []).find((item) => item.is_self);
   const currentRun = match.is_current_run !== false;
-  const canRespond = currentRun && myResponse?.response_state === "pending" && ["proposed", "partly-confirmed"].includes(match.state);
+  const acceptingResponses = currentRun && ["open", "matched"].includes(match.lifecycle_state);
+  const canRespond = acceptingResponses && myResponse?.response_state === "pending" && ["proposed", "partly-confirmed"].includes(match.state);
+  const canCorrect = myResponse?.response_state === "confirmed" && ["confirmed", "partly-confirmed"].includes(match.state);
   const id = match.fixture_id || match.id;
-  const priorRunNotice = currentRun ? "" : '<p class="meta">This invitation belongs to a prior opportunity run and can no longer be answered.</p>';
-  return `<article class="card match-card"><p class="eyebrow">Match invitation</p><h3>${escapeHtml(match.opportunity_title)}</h3><p>${statePill(match.state)}</p><p class="meta"><strong>Faculty:</strong> ${escapeHtml(match.faculty_name)}</p><p class="meta"><strong>Responses so far:</strong></p>${studentList(match)}${priorRunNotice}${canRespond ? `<div class="actions"><button type="button" data-student-match-action="confirm" data-match-id="${escapeHtml(id)}">Confirm my interest</button><button type="button" class="secondary" data-student-match-action="decline" data-match-id="${escapeHtml(id)}">Decline</button></div>` : ""}</article>`;
+  const runNote = !currentRun ? "This invitation belongs to a previous opportunity run."
+    : !acceptingResponses && myResponse?.response_state === "pending"
+      ? `This opportunity is ${escapeHtml(titleCase(match.lifecycle_state))}. New invitation responses are closed.` : "";
+  return `<article class="card match-card"><p class="eyebrow">Match invitation</p><h3>${escapeHtml(match.opportunity_title)}</h3>
+    <p class="meta"><strong>Match reference:</strong> ${escapeHtml(id)}</p><p>${statePill(match.state)}</p>
+    <p class="meta"><strong>Faculty:</strong> ${escapeHtml(match.faculty_name)}</p>
+    <p class="meta"><strong>Responses so far:</strong></p>${studentList(match)}
+    ${runNote ? `<p class="meta">${runNote}</p>` : ""}
+    ${canRespond ? `<div class="actions"><button type="button" data-student-match-action="confirm" data-match-id="${escapeHtml(id)}">Confirm my interest</button><button type="button" class="secondary" data-student-match-action="decline" data-match-id="${escapeHtml(id)}">Decline</button></div>` : ""}
+    ${canCorrect ? correctionForm(id) : ""}${correctionHistory(match)}${historyButton(match.opportunity_fixture_id || match.opportunity_id)}</article>`;
 }
 
 function outcomeCard(outcome, role) {
   const id = outcome.fixture_id || outcome.id;
   const confirmed = Boolean(outcome.faculty_confirmed_by);
   const links = safeLinks(outcome.links);
-  const controls = role === "student"
-    ? `<div class="actions"><button type="button" data-student-consent="${escapeHtml(id)}">Allow public display</button><button type="button" class="secondary" data-student-profile-hide="${escapeHtml(id)}">Hide from my profile</button><button type="button" class="secondary" data-student-profile-show="${escapeHtml(id)}">Show on my profile</button></div>`
-    : `<div class="actions"><button type="button" data-faculty-consent="${escapeHtml(id)}">Allow public display</button>${confirmed ? "" : `<button type="button" class="warn" data-faculty-confirm="${escapeHtml(id)}">Confirm outcome</button>`}</div>`;
-  return `<article class="card"><p class="eyebrow">Outcome</p><h3>${escapeHtml(outcome.opportunity_title)}</h3><p>${escapeHtml(outcome.summary)}</p><p class="meta"><strong>Completed:</strong> ${dateText(outcome.completed_on)} · ${confirmed ? statePill("confirmed") : statePill("awaiting-faculty-confirmation")}</p>${links ? `<p class="meta"><strong>Links:</strong> ${links}</p>` : ""}${controls}</article>`;
+  const consent = outcome.my_public_consent;
+  const consentButtons = [true, false].filter(value => value !== consent).map(value =>
+    `<button type="button" class="secondary" data-${role}-consent="${escapeHtml(id)}" data-consent="${value}">${value ? "Allow public display" : "Withdraw my public consent"}</button>`
+  ).join("");
+  const consentStatus = typeof consent === "boolean" ? `<p>Your public-display consent: ${consent ? "allowed" : "withheld"}.</p>` : "";
+  const controls = `${consentStatus}<div class="actions">${consentButtons}${role === "student"
+    ? `<button type="button" class="secondary" data-student-profile-hide="${escapeHtml(id)}">Hide from my profile</button><button type="button" class="secondary" data-student-profile-show="${escapeHtml(id)}">Show on my profile</button>`
+    : confirmed ? "" : `<button type="button" class="warn" data-faculty-confirm="${escapeHtml(id)}">Confirm outcome</button>`}</div>`;
+  return `<article class="card"><p class="eyebrow">Outcome · ${escapeHtml(id)}</p><h3>${escapeHtml(outcome.opportunity_title)}</h3><p>${escapeHtml(outcome.summary)}</p><p class="meta"><strong>Completed:</strong> ${dateText(outcome.completed_on)} · ${confirmed ? statePill("confirmed") : statePill("awaiting-faculty-confirmation")}</p>${links ? `<p class="meta"><strong>Links:</strong> ${links}</p>` : ""}${controls}</article>`;
 }
 
 function facultyMatchCard(match) {
@@ -337,12 +429,11 @@ function facultyMatchCard(match) {
   const partnerAgreement = match.source_type === "industry"
     ? `<button type="button" class="secondary" data-partner-agreement="${escapeHtml(id)}">Record partner agreement in principle</button>`
     : "";
-  return `<article class="card match-card"><p class="eyebrow">Match record</p><p>${statePill(match.state)}</p><p class="meta"><strong>Students:</strong></p>${studentList(match)}<div class="actions">${canWithdraw ? `<button type="button" class="secondary" data-withdraw-match="${escapeHtml(id)}">Withdraw proposal</button>` : ""}${partnerAgreement}</div></article>`;
+  return `<article class="card match-card"><p class="eyebrow">Match record</p><h4>${escapeHtml(match.opportunity_title)}</h4><p class="meta"><strong>Match reference:</strong> ${escapeHtml(id)}</p><p>${statePill(match.state)}</p><p class="meta"><strong>Students:</strong></p>${studentList(match)}${correctionHistory(match)}<div class="actions">${canWithdraw ? `<button type="button" class="secondary" data-withdraw-match="${escapeHtml(id)}">Withdraw proposal</button>` : ""}${partnerAgreement}</div></article>`;
 }
 
-function facultyOpportunityCard(item, lifecycle, matches) {
+function facultyOpportunityCard(item, lifecycle) {
   const identifier = opportunityIdentifier(item);
-  const matching = matches.filter((match) => String(match.opportunity_id) === String(item.id) || match.opportunity_fixture_id === identifier);
   const lifecycleState = lifecycle.lifecycle_state || "unknown";
   const isIndustry = item.source_type === "industry";
   const sourceLabel = isIndustry ? "Industry opportunity" : "Faculty opportunity";
@@ -361,12 +452,12 @@ function facultyOpportunityCard(item, lifecycle, matches) {
   const canPropose = lifecycleState === "open";
   const canSchedule = lifecycleState === "open";
   const canRenew = ["expired", "completed"].includes(lifecycleState);
-  const lifecycleChoices = ["expired", "withdrawn"].includes(lifecycleState)
+  const lifecycleChoices = ["expired", "withdrawn", "completed", "archived"].includes(lifecycleState)
     ? '<option value="open">Open / restore</option><option value="archived">Archived</option>'
     : lifecycleState === "matched"
       ? '<option value="completed">Completed</option><option value="archived">Archived</option>'
       : '<option value="withdrawn">Withdrawn</option><option value="completed">Completed</option><option value="archived">Archived</option>';
-  return `<article class="card"><p class="eyebrow">${sourceLabel} · ${item.status === "supervised" ? "Student-visible" : "Awaiting faculty supervisor"}</p><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.description)}</p>${sourceDetails}<p class="meta"><strong>Capacity:</strong> ${escapeHtml(String(item.capacity || "").replaceAll("-", " "))} · <strong>Faculty interest:</strong> ${escapeHtml(item.willingness_count)}</p>${engagementDetails}<div>${tags(item.areas)}</div><section class="notice"><p><strong>Lifecycle:</strong> ${statePill(lifecycleState)} ${lifecycle.target_term ? `· ${escapeHtml(lifecycle.target_term)}` : ""} ${lifecycle.deadline ? `· deadline ${dateText(lifecycle.deadline)}` : ""}</p><p class="meta">${escapeHtml(lifecycle.reason || "No lifecycle note has been recorded.")}</p></section><div class="actions"><button type="button" data-willing="${escapeHtml(item.id)}">I can supervise</button><button type="button" data-withdraw="${escapeHtml(item.id)}" class="secondary">Withdraw willingness</button>${engagementControl}</div>${canSchedule ? `<form class="fields" data-schedule-form="${escapeHtml(identifier)}"><div><label>Target term<input name="target_term" value="${escapeHtml(lifecycle.target_term || "")}" placeholder="2027W" required></label></div><div><label>Application deadline<input name="deadline" type="date" value="${escapeHtml(String(lifecycle.deadline || "").slice(0, 10))}" required></label></div><div class="wide"><p class="meta">After you add yourself as a supervisor, set the current term and application deadline before proposing a match.</p><button type="submit">Save term and deadline</button></div></form>` : ""}<form class="stack" data-lifecycle-form="${escapeHtml(identifier)}"><label>Lifecycle change<select name="lifecycle_state">${lifecycleChoices}</select></label><label>Reason (optional)<input name="reason"></label><button type="submit" class="secondary">Update lifecycle</button></form>${canRenew ? `<form class="fields" data-renew-form="${escapeHtml(identifier)}"><div><label>Renewal term<input name="target_term" placeholder="2027W" required></label></div><div><label>New deadline<input name="deadline" type="date" required></label></div><div class="wide"><button type="submit">Renew for a later term</button></div></form>` : ""}${canPropose ? `<form class="stack" data-propose-match="${escapeHtml(identifier)}"><label>Invite students (student references or Algoma emails, comma-separated)<input name="students" required></label>${partnerAgreementChoice}<button type="submit">Propose match</button></form>` : ""}${matching.length ? `<section><h3>Match records</h3><div class="stack">${matching.map(facultyMatchCard).join("")}</div></section>` : ""}</article>`;
+  return `<article class="card"><p class="eyebrow">${sourceLabel} · ${item.status === "supervised" ? "Student-visible" : "Awaiting faculty supervisor"}</p><h3>${escapeHtml(item.title)}</h3><p class="meta">Reference: ${escapeHtml(identifier)}</p><p>${escapeHtml(item.description)}</p>${sourceDetails}<p class="meta"><strong>Capacity:</strong> ${escapeHtml(String(item.capacity || "").replaceAll("-", " "))} · <strong>Faculty interest:</strong> ${escapeHtml(item.willingness_count)}</p>${engagementDetails}<div>${tags(item.areas)}</div><section class="notice"><p><strong>Opportunity status:</strong> ${statePill(lifecycleState)} ${lifecycle.target_term ? `· ${escapeHtml(lifecycle.target_term)}` : ""} ${lifecycle.deadline ? `· deadline ${dateText(lifecycle.deadline)}` : ""}</p><p class="meta">${escapeHtml(lifecycle.reason || "No reason has been recorded.")}</p></section><div class="actions"><button type="button" data-willing="${escapeHtml(item.id)}">I can supervise</button><button type="button" data-withdraw="${escapeHtml(item.id)}" class="secondary">Stop supervising</button>${engagementControl}</div>${canSchedule ? `<form class="fields" data-schedule-form="${escapeHtml(identifier)}"><div><label>Target term<input name="target_term" value="${escapeHtml(lifecycle.target_term || "")}" placeholder="2027W" required></label></div><div><label>Application deadline<input name="deadline" type="date" value="${escapeHtml(String(lifecycle.deadline || "").slice(0, 10))}" required></label></div><div class="wide"><p class="meta">After you add yourself as a supervisor, set the current term and application deadline before proposing a match.</p><button type="submit">Save term and deadline</button></div></form>` : ""}<form class="stack" data-lifecycle-form="${escapeHtml(identifier)}"><label>Change opportunity status<select name="lifecycle_state">${lifecycleChoices}</select></label><label>Reason (optional)<input name="reason"></label><button type="submit" class="secondary">Save status change</button></form>${canRenew ? `<form class="fields" data-renew-form="${escapeHtml(identifier)}"><div><label>Renewal term<input name="target_term" placeholder="2027W" required></label></div><div><label>New deadline<input name="deadline" type="date" required></label></div><div class="wide"><button type="submit">Renew for a later term</button></div></form>` : ""}${canPropose ? `<form class="stack" data-propose-match="${escapeHtml(identifier)}"><label>Invite students (student references or Algoma emails, comma-separated)<input name="students" required></label>${partnerAgreementChoice}<button type="submit">Propose match</button></form>` : ""}${historyButton(identifier)}</article>`;
 }
 
 function clearAuthenticatedWorkspace() {
@@ -375,6 +466,7 @@ function clearAuthenticatedWorkspace() {
   // reliable on a shared computer after an older deployment was used.
   localStorage.removeItem(tokenKey);
   activeProfile = null;
+  for (const id of ["faculty-opportunities", "awaiting-opportunities", "external-faculty-opportunities", "staff-queue"]) pageOffsets.delete(id);
   $("#student-workspace").hidden = true;
   $("#faculty-workspace").hidden = true;
   $("#operator-workspace").hidden = true;
@@ -428,19 +520,15 @@ async function studentWorkspace(profile) {
     return;
   }
 
-  try {
-    const [matches, outcomes] = await Promise.all([request("/api/student/matches"), request("/api/outcomes/mine")]);
-    $("#student-matches").innerHTML = matches.length
-      ? matches.map((match) => studentMatchCard(match, student)).join("")
-      : '<p class="empty">No match invitations yet.</p>';
-    $("#student-outcomes").innerHTML = outcomes.length
-      ? outcomes.map((outcome) => outcomeCard(outcome, "student")).join("")
-      : '<p class="empty">No outcomes recorded for you yet.</p>';
-    fillOutcomeChoices(matches);
-    bindStudentDynamicControls();
-  } catch (error) {
-    $("#student-matches").innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
-  }
+  fillOutcomeChoices([]);
+  await Promise.all([
+    pagedList("student-matches", "/api/student/matches", {}, rows => {
+      fillOutcomeChoices(rows);
+      return rows.map(studentMatchCard).join("");
+    }, "No match invitations yet.", bindStudentDynamicControls),
+    pagedList("student-outcomes", "/api/outcomes/mine", {}, rows => rows.map(row => outcomeCard(row, "student")).join(""),
+      "No outcomes recorded for you yet.", bindStudentOutcomeControls),
+  ]);
 }
 
 function fillOutcomeChoices(matches) {
@@ -455,6 +543,29 @@ function fillOutcomeChoices(matches) {
 }
 
 function bindStudentDynamicControls() {
+  $("#student-matches").querySelectorAll("[data-correct-match]").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const submit = form.querySelector("button[type='submit']");
+      if (submit.disabled) return;
+      submit.disabled = true;
+      const result = form.querySelector("[data-correction-result]");
+      const id = form.dataset.correctMatch;
+      show(result, "Saving your correction…");
+      try {
+        const reason = new FormData(form).get("reason").trim();
+        const match = await request(`/api/matches/${encodeURIComponent(id)}/correct-confirmation`, {
+          method: "POST", ...jsonOptions({ reason }),
+        });
+        show($("#student-match-result"), `Your response for ${id} is now Pending. Match status is ${titleCase(match.state)}.`);
+        await refreshAfterMutation();
+      } catch (error) {
+        show(result, error.message, true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  });
   $("#student-matches").querySelectorAll("[data-student-match-action]").forEach((button) => {
     button.addEventListener("click", async () => {
       try {
@@ -470,8 +581,14 @@ function bindStudentDynamicControls() {
       }
     });
   });
+}
+
+function bindStudentOutcomeControls() {
   $("#student-outcomes").querySelectorAll("[data-student-consent]").forEach((button) => {
-    button.addEventListener("click", () => updateStudentOutcome(button.dataset.studentConsent, { public_consent: true }, "You allowed public display when the other conditions are met."));
+    button.addEventListener("click", () => {
+      const allow = button.dataset.consent === "true";
+      updateStudentOutcome(button.dataset.studentConsent, { public_consent: allow }, allow ? "Your public consent was recorded." : "Your public consent was withdrawn.");
+    });
   });
   $("#student-outcomes").querySelectorAll("[data-student-profile-hide]").forEach((button) => {
     button.addEventListener("click", () => updateStudentProfileVisibility(button.dataset.studentProfileHide, false));
@@ -504,26 +621,27 @@ async function updateStudentProfileVisibility(id, profileVisible) {
   }
 }
 
+function awaitingCard(item) {
+  return `<article class="card"><h4>${escapeHtml(item.title)}</h4><p class="meta">Reference: ${escapeHtml(opportunityIdentifier(item))}</p>
+    <p>${escapeHtml(item.description)}</p><div>${tags(item.areas)}</div>
+    <button type="button" data-willing="${escapeHtml(item.id)}">Volunteer to supervise</button></article>`;
+}
+
 async function facultyWorkspace(profile) {
   try {
-    const [opportunities, subscriptions, notifications, matches, outcomes, discovery] = await Promise.all([
-      request("/api/faculty/opportunities"),
-      request("/api/faculty/me/subscriptions"),
-      request("/api/faculty/me/notifications"),
-      request("/api/matches/mine"),
-      request("/api/outcomes/mine"),
-      request("/api/opportunities"),
-    ]);
-    const lifecycle = await Promise.all(opportunities.map(lifecycleFor));
-    const externalOpportunities = discovery.filter((item) => item.source_type === "external");
     $("#faculty-workspace").hidden = false;
     $("#faculty-name").textContent = profile.faculty?.display_name || profile.user.email;
-    const facultyProfileLink = $("#faculty-public-profile-link");
-    if (facultyProfileLink) {
-      facultyProfileLink.innerHTML = profile.faculty?.fixture_id && profile.faculty?.public_profile
-        ? `Your consent-controlled public outcomes: ${publicProfileLink(profile.faculty, "faculty")}.`
-        : "Your public outcome profile remains unavailable until your faculty profile is public.";
-    }
+    const faculty = profile.faculty;
+    const fields = $("#faculty-profile-form").elements;
+    fields.display_name.value = faculty.display_name || "";
+    fields.bio.value = faculty.bio || "";
+    fields.public_profile.checked = Boolean(faculty.public_profile);
+    fields.inquiry_preference.value = faculty.inquiry_preference || "general";
+    fields.external_links.value = (faculty.external_links || []).join("\n");
+    $("#faculty-public-profile-link").innerHTML = faculty.public_profile ? publicProfileLink(faculty, "faculty") : "Your faculty profile is private.";
+    const [subscriptions, notifications] = await Promise.all([
+      request("/api/faculty/me/subscriptions"), request("/api/faculty/me/notifications"),
+    ]);
     $("#subscribe-all").checked = subscriptions.subscribe_all;
     $("#subscription-form").querySelectorAll('input[name="areas"]').forEach((input) => {
       input.checked = subscriptions.areas.includes(input.value);
@@ -531,22 +649,26 @@ async function facultyWorkspace(profile) {
     $("#notifications").innerHTML = notifications.length
       ? notifications.map((item) => `<li>${escapeHtml(item.message)}</li>`).join("")
       : "<li>No matching intake notifications yet.</li>";
-    $("#faculty-opportunities").innerHTML = opportunities.length
-      ? opportunities.map((item, index) => facultyOpportunityCard(item, lifecycle[index], matches)).join("")
-      : '<p class="empty">No opportunities have been submitted.</p>';
-    $("#external-faculty-opportunities").innerHTML = externalOpportunities.length
-      ? externalOpportunities.map(externalFacultyCard).join("")
-      : '<p class="empty">No external opportunities have been synchronised yet.</p>';
-    $("#faculty-outcomes").innerHTML = outcomes.length
-      ? outcomes.map((outcome) => outcomeCard(outcome, "faculty")).join("")
-      : '<p class="empty">No outcomes involving you yet.</p>';
-    bindFacultyDynamicControls();
+    await Promise.all([
+      pagedList("faculty-opportunities", "/api/faculty/opportunities", { scope: "mine" }, async rows => {
+        const details = await Promise.all(rows.map(lifecycleFor));
+        return rows.map((item, i) => facultyOpportunityCard(item, details[i])).join("");
+      }, "You do not supervise any opportunities yet.", bindSupervisedControls),
+      pagedList("awaiting-opportunities", "/api/faculty/opportunities", { scope: "awaiting" }, rows => rows.map(awaitingCard).join(""),
+        "No opportunities are waiting for a supervisor.", root => root.querySelectorAll("[data-willing]").forEach(button =>
+          button.addEventListener("click", () => willingness(button.dataset.willing, true)))),
+      pagedList("external-faculty-opportunities", "/api/opportunities", { source_type: "external" }, rows => rows.map(externalFacultyCard).join(""),
+        "No provider listings available.", bindExternalControls),
+      pagedList("faculty-matches", "/api/matches/mine", {}, rows => rows.map(facultyMatchCard).join(""), "No match records yet.", bindFacultyMatchControls),
+      pagedList("faculty-outcomes", "/api/outcomes/mine", {}, rows => rows.map(row => outcomeCard(row, "faculty")).join(""),
+        "No outcomes involving you yet.", bindFacultyDynamicControls),
+    ]);
   } catch (error) {
     show($("#auth-result"), error.message, true);
   }
 }
 
-function bindFacultyDynamicControls() {
+function bindSupervisedControls() {
   $("#faculty-opportunities").querySelectorAll("[data-willing]").forEach((button) => {
     button.addEventListener("click", () => willingness(button.dataset.willing, true));
   });
@@ -624,7 +746,10 @@ function bindFacultyDynamicControls() {
       }
     });
   });
-  $("#faculty-opportunities").querySelectorAll("[data-withdraw-match]").forEach((button) => {
+}
+
+function bindFacultyMatchControls() {
+  $("#faculty-matches").querySelectorAll("[data-withdraw-match]").forEach((button) => {
     button.addEventListener("click", async () => {
       try {
         await request(`/api/matches/${encodeURIComponent(button.dataset.withdrawMatch)}/withdraw`, { method: "POST", ...jsonOptions({}) });
@@ -635,7 +760,7 @@ function bindFacultyDynamicControls() {
       }
     });
   });
-  $("#faculty-opportunities").querySelectorAll("[data-partner-agreement]").forEach((button) => {
+  $("#faculty-matches").querySelectorAll("[data-partner-agreement]").forEach((button) => {
     button.addEventListener("click", async () => {
       try {
         await request(`/api/matches/${encodeURIComponent(button.dataset.partnerAgreement)}/partner-agreement`, {
@@ -649,23 +774,31 @@ function bindFacultyDynamicControls() {
       }
     });
   });
+}
+
+function bindExternalControls() {
   $("#external-faculty-opportunities").querySelectorAll("[data-external-interest]").forEach((button) => {
     button.addEventListener("click", () => externalInterest(
       button.dataset.externalInterest,
       button.dataset.externalInterestValue === "true"
     ));
   });
+}
+
+function bindFacultyDynamicControls() {
   $("#faculty-outcomes").querySelectorAll("[data-faculty-confirm]").forEach((button) => {
     button.addEventListener("click", () => confirmFacultyOutcome(button.dataset.facultyConfirm));
   });
   $("#faculty-outcomes").querySelectorAll("[data-faculty-consent]").forEach((button) => {
-    button.addEventListener("click", () => facultyOutcomeConsent(button.dataset.facultyConsent));
+    button.addEventListener("click", () => facultyOutcomeConsent(button.dataset.facultyConsent, button.dataset.consent === "true"));
   });
 }
 
 async function willingness(id, willing) {
   try {
     await request(`/api/opportunities/${encodeURIComponent(id)}/willingness`, { method: "PUT", ...jsonOptions({ willing }) });
+    show($("#faculty-r3-result"), willing ? "You are now supervising this opportunity." : "Your supervision ended.");
+    pageOffsets.delete("faculty-opportunities");
     await refreshAfterMutation();
   } catch (error) {
     show($("#faculty-r3-result"), error.message, true);
@@ -707,17 +840,81 @@ async function confirmFacultyOutcome(id) {
   }
 }
 
-async function facultyOutcomeConsent(id) {
+async function facultyOutcomeConsent(id, allow) {
   try {
-    await request(`/api/outcomes/${encodeURIComponent(id)}/consent`, { method: "PATCH", ...jsonOptions({ public_consent: true }) });
-    show($("#faculty-r3-result"), "Your public-display consent was recorded.");
+    await request(`/api/outcomes/${encodeURIComponent(id)}/consent`, { method: "PATCH", ...jsonOptions({ public_consent: allow }) });
+    show($("#faculty-r3-result"), allow ? "Your public consent was recorded." : "Your public consent was withdrawn.");
     await refreshAfterMutation();
   } catch (error) {
     show($("#faculty-r3-result"), error.message, true);
   }
 }
 
+function humanValue(value) {
+  const words = { true: "Yes", false: "No", "not-contacted": "Not contacted", "no-longer-pursuing": "No longer pursuing" };
+  const text = String(value ?? "");
+  if (words[text]) return words[text];
+  if (/^\d{3}$/.test(text)) return Number(text) < 400 ? "Saved" : "Could not complete";
+  return /^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(text) ? text : titleCase(text.replaceAll("_", " "));
+}
+
+function eventList(events, empty) {
+  if (!events?.length) return `<p class="empty">${escapeHtml(empty)}</p>`;
+  return `<ul class="list-reset">${events.map(e => {
+    const change = [e.from_state, e.to_state].filter(v => v !== null && v !== undefined).map(v => escapeHtml(humanValue(v))).join(" → ");
+    return `<li><strong>${escapeHtml(humanValue(e.action || "Status change"))}</strong>
+      ${e.record_id ? ` · ${escapeHtml(e.record_id)}` : ""}
+      ${change ? `<br>${change}` : ""}
+      <br><span class="meta">${escapeHtml(e.actor_name || "University staff")} · ${correctionTime(e.created_at)}</span></li>`;
+  }).join("")}</ul>`;
+}
+
+function historyButton(id) {
+  if (!id) return "";
+  return `<div class="actions"><button type="button" class="secondary" data-history="${escapeHtml(id)}" aria-expanded="false">View opportunity history</button>
+    <div data-history-result hidden aria-live="polite"></div></div>`;
+}
+
+function staffQueueCard(item) {
+  const ref = escapeHtml(opportunityIdentifier(item));
+  const supervisors = (item.supervisors || []).map(person => `${escapeHtml(person.display_name)} (${escapeHtml(person.fixture_id)}${isAway(person) ? ", departed" : ""})`);
+  return `<article class="card"><h4>${escapeHtml(item.title)}</h4>
+    <p class="meta">Reference: ${ref} · ${statePill(item.lifecycle_state)}</p>
+    <p>${item.supervision_paused ? "<strong>Supervision paused. Assign an active faculty member.</strong>" : ""} Supervisors: ${supervisors.join(", ") || "Awaiting a supervisor"}.</p>
+    <details><summary>Manage this opportunity</summary><form data-reassign="${ref}" class="inline-form"><label>New supervisor’s faculty reference<input name="faculty_fixture_id" required></label>
+      <button type="submit">Assign supervisor</button></form>
+      <form data-staff-status="${ref}" class="fields"><label>Correct opportunity status<select name="lifecycle_state" required><option value="">Choose a status</option>
+        <option value="open">Open</option><option value="withdrawn">Withdrawn</option><option value="completed">Completed</option><option value="archived">Archived</option></select></label>
+        <label>Reason<input name="reason" required></label><div><button type="submit">Save status correction</button></div></form>
+      ${item.source_type === "faculty" ? "" : `<form data-staff-engagement="${escapeHtml(item.id)}" class="inline-form"><label>Correct partner contact status<select name="engagement_state" required>
+        <option value="">Choose a status</option><option value="not-contacted">Not contacted</option><option value="discussion-underway">Discussion underway</option><option value="partner-confirmed">Partner confirmed</option><option value="no-longer-pursuing">No longer pursuing</option></select></label><button type="submit">Save partner status</button></form>`}
+    </details>${historyButton(opportunityIdentifier(item))}</article>`;
+}
+
+async function loadStaffOperations() {
+  const toggle = $("#notification-switch");
+  toggle.disabled = true;
+  try {
+    const { notification, lifecycle_failures, audit } = await request("/api/final/operations");
+    const failure = notification.last_failure_at ? correctionTime(notification.last_failure_at) : "None recorded";
+    $("#notification-health").innerHTML = `<p>Delivered: ${escapeHtml(notification.delivered_count)} · Failed: ${escapeHtml(notification.failed_count)}</p>
+      <p>Most recent failure: ${failure}</p><p>${notification.simulate_failure ? "The delivery outage test is active." : "Notification delivery is enabled."}</p>`;
+    toggle.dataset.enable = String(!notification.simulate_failure);
+    toggle.textContent = notification.simulate_failure ? "Restore notification delivery" : "Test a delivery outage";
+    toggle.disabled = false;
+    $("#lifecycle-failures").innerHTML = eventList(lifecycle_failures, "No opportunity status problems reported.");
+    $("#staff-audit").innerHTML = eventList(audit, "No recent changes.");
+  } catch (error) {
+    for (const id of ["notification-health", "lifecycle-failures", "staff-audit"]) show($("#" + id), error.message, true);
+  }
+}
+
 async function operatorWorkspace() {
+  $("#operator-workspace").hidden = false;
+  await Promise.all([
+    loadStaffOperations(),
+    pagedList("staff-queue", "/api/final/staff/queue", {}, rows => rows.map(staffQueueCard).join(""), "No local opportunities to manage."),
+  ]);
   try {
     const health = await request("/api/external-sync/health");
     const withEvents = await Promise.all(health.map(async (source) => ({
@@ -730,7 +927,6 @@ async function operatorWorkspace() {
     $("#operator-sync-health").innerHTML = withEvents.length
       ? withEvents.map(({ source, events }) => syncHealthCard(source, events)).join("")
       : '<p class="empty">No external source has been synchronised yet.</p>';
-    bindOperatorControls();
   } catch (error) {
     $("#operator-workspace").hidden = false;
     show($("#operator-sync-result"), error.message, true);
@@ -768,7 +964,116 @@ function bindOperatorControls() {
   });
 }
 
-$("#area").addEventListener("change", loadDiscovery);
+bindOperatorControls();
+
+function handleForm(form, result, save) {
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = form.querySelector("button[type='submit']");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const message = await save(new FormData(form));
+      show(result, message);
+      await refreshAfterMutation();
+    } catch (error) {
+      show(result, error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+handleForm($("#faculty-profile-form"), $("#faculty-profile-result"), async data => {
+  const links = String(data.get("external_links")).split(/\r?\n/).map(url => url.trim()).filter(Boolean);
+  await request("/api/faculty/me", { method: "PATCH", ...jsonOptions({
+    display_name: data.get("display_name").trim(), bio: data.get("bio").trim(),
+    public_profile: data.has("public_profile"), inquiry_preference: data.get("inquiry_preference"), external_links: links,
+  }) });
+  return "Your faculty profile was saved.";
+});
+
+handleForm($("#staff-person-form"), $("#staff-person-result"), async data => {
+  const ref = data.get("person").trim();
+  const body = { account_status: data.get("account_status") };
+  if (data.get("inquiry_preference")) body.inquiry_preference = data.get("inquiry_preference");
+  await request("/api/final/staff/people/" + encodeURIComponent(ref), { method: "PATCH", ...jsonOptions(body) });
+  return `Account updated for ${ref}.`;
+});
+
+handleForm($("#staff-create-form"), $("#staff-create-result"), async data => {
+  const body = { fixture_id: data.get("fixture_id").trim(), email: data.get("email").trim(), display_name: data.get("display_name").trim() };
+  await request("/api/final/staff/faculty", { method: "POST", ...jsonOptions(body) });
+  $("#staff-verify-form").elements.person.value = body.fixture_id;
+  return `Faculty profile created for ${body.display_name}. Verify their affiliation below to enable faculty tools.`;
+});
+
+handleForm($("#staff-verify-form"), $("#staff-verify-result"), async data => {
+  const ref = data.get("person").trim();
+  await request(`/api/staff/faculty/${encodeURIComponent(ref)}/verify`, { method: "PATCH", ...jsonOptions({}) });
+  return `Faculty affiliation verified for ${ref}.`;
+});
+
+$("#notification-switch").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  const enabled = button.dataset.enable === "true";
+  button.disabled = true;
+  try {
+    await request("/api/final/notification-simulation", { method: "PUT", ...jsonOptions({ enabled }) });
+    show($("#notification-result"), enabled ? "Outage test enabled. New submissions will exercise the failure path." : "Notification delivery restored.");
+  } catch (error) {
+    show($("#notification-result"), error.message, true);
+  }
+  await loadStaffOperations();
+});
+
+document.addEventListener("click", async event => {
+  const button = event.target.closest("[data-history]");
+  if (!button) return;
+  const result = button.parentElement.querySelector("[data-history-result]");
+  const open = result.hidden;
+  button.setAttribute("aria-expanded", String(open));
+  button.textContent = open ? "Hide opportunity history" : "View opportunity history";
+  result.hidden = !open;
+  if (!open) return;
+  result.textContent = "Loading history…";
+  try {
+    const records = await request("/api/final/history/" + encodeURIComponent(button.dataset.history));
+    result.innerHTML = eventList(records, "No changes recorded for this opportunity.");
+  } catch (error) { show(result, error.message, true); }
+});
+
+$("#staff-queue").addEventListener("submit", async event => {
+  const form = event.target;
+  event.preventDefault();
+  const button = form.querySelector("button[type='submit']");
+  if (button.disabled) return;
+  const data = new FormData(form);
+  let path, method, payload, message;
+  if (form.dataset.reassign) {
+    path = `/api/final/staff/opportunities/${encodeURIComponent(form.dataset.reassign)}/reassign`;
+    method = "PATCH"; payload = { faculty_fixture_id: data.get("faculty_fixture_id").trim() }; message = "Supervisor assigned.";
+  } else if (form.dataset.staffStatus) {
+    path = `/api/opportunities/${encodeURIComponent(form.dataset.staffStatus)}/lifecycle`;
+    method = "PATCH"; payload = { lifecycle_state: data.get("lifecycle_state"), reason: data.get("reason").trim() }; message = "Opportunity status corrected.";
+  } else if (form.dataset.staffEngagement) {
+    path = `/api/opportunities/${encodeURIComponent(form.dataset.staffEngagement)}/engagement`;
+    method = "PUT"; payload = { engagement_state: data.get("engagement_state") }; message = "Partner contact status corrected.";
+  } else return;
+  button.disabled = true;
+  try {
+    await request(path, { method, ...jsonOptions(payload) });
+    show($("#staff-queue-result"), message);
+    await refreshAfterMutation();
+  } catch (error) {
+    show($("#staff-queue-result"), error.message, true);
+  } finally { button.disabled = false; }
+});
+
+$("#area").addEventListener("change", () => {
+  ["faculty", "opportunities", "projects"].forEach(id => pageOffsets.delete(id));
+  loadDiscovery();
+});
 
 $("#availability-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -850,7 +1155,8 @@ $("#student-profile-form").addEventListener("submit", async (event) => {
 
 $("#student-outcome-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const data = new FormData(event.currentTarget);
+  const form = event.currentTarget;
+  const data = new FormData(form);
   const links = {};
   if (String(data.get("repository") || "").trim()) links.repository = data.get("repository");
   if (String(data.get("demo") || "").trim()) links.demo = data.get("demo");
@@ -863,7 +1169,7 @@ $("#student-outcome-form").addEventListener("submit", async (event) => {
         links,
       }),
     });
-    event.currentTarget.reset();
+    form.reset();
     show($("#student-outcome-result"), "Outcome recorded for participants. It is not public until the faculty and consent conditions are satisfied.");
     await refreshAfterMutation();
   } catch (error) {
