@@ -421,14 +421,14 @@ function outcomeCard(outcome, role) {
   const consentStatus = typeof consent === "boolean" ? `<p>Your public-display consent: ${consent ? "allowed" : "withheld"}.</p>` : "";
   const controls = `${consentStatus}<div class="actions">${consentButtons}${role === "student"
     ? `<button type="button" class="secondary" data-student-profile-hide="${escapeHtml(id)}">Hide from my profile</button><button type="button" class="secondary" data-student-profile-show="${escapeHtml(id)}">Show on my profile</button>`
-    : confirmed ? "" : `<button type="button" class="warn" data-faculty-confirm="${escapeHtml(id)}">Confirm outcome</button>`}</div>`;
+    : confirmed || isAway(activeProfile?.faculty || {}) ? "" : `<button type="button" class="warn" data-faculty-confirm="${escapeHtml(id)}">Confirm outcome</button>`}</div>`;
   return `<article class="card"><p class="eyebrow">Outcome · ${escapeHtml(id)}</p><h3>${escapeHtml(outcome.opportunity_title)}</h3><p>${escapeHtml(outcome.summary)}</p><p class="meta"><strong>Completed:</strong> ${dateText(outcome.completed_on)} · ${confirmed ? statePill("confirmed") : statePill("awaiting-faculty-confirmation")}</p>${links ? `<p class="meta"><strong>Links:</strong> ${links}</p>` : ""}${controls}</article>`;
 }
 
 function facultyMatchCard(match) {
   const id = match.fixture_id || match.id;
-  const canWithdraw = ["proposed", "partly-confirmed"].includes(match.state);
-  const partnerAgreement = match.source_type === "industry"
+  const canWithdraw = !isAway(activeProfile?.faculty || {}) && ["proposed", "partly-confirmed"].includes(match.state);
+  const partnerAgreement = !isAway(activeProfile?.faculty || {}) && match.source_type === "industry"
     ? `<button type="button" class="secondary" data-partner-agreement="${escapeHtml(id)}">Record partner agreement in principle</button>`
     : "";
   return `<article class="card match-card"><p class="eyebrow">Match record</p><h4>${escapeHtml(match.opportunity_title)}</h4><p class="meta"><strong>Match reference:</strong> ${escapeHtml(id)}</p><p>${statePill(match.state)}</p><p class="meta"><strong>Students:</strong></p>${studentList(match)}${correctionHistory(match)}<div class="actions">${canWithdraw ? `<button type="button" class="secondary" data-withdraw-match="${escapeHtml(id)}">Withdraw proposal</button>` : ""}${partnerAgreement}</div></article>`;
