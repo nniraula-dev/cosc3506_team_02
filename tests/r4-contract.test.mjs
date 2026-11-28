@@ -79,7 +79,7 @@ test("R4 frontend labels source ownership and safely renders provider content", 
   assert.match(app, /External opportunity ·/);
   assert.match(app, /Algoma provides this discovery copy/);
   assert.match(app, /Provider withdrew this listing/);
-  assert.match(app, /Last successful source sync/);
+  assert.match(app, /Last provider update/);
   assert.match(app, /data-external-interest/);
   assert.match(app, /\/api\/external-sync\/health/);
   assert.match(page, /id="operator-workspace"/);

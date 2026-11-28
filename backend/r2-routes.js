@@ -241,12 +241,22 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
       const user = await getAuthenticatedUser(request);
       const authenticated = Boolean(user?.is_admin);
       const values = [];
-      let sql = `SELECT * FROM (${visibleOpportunityQuery(authenticated)}) visible`;
+      const conditions = [];
       if (request.query.area) {
         values.push(request.query.area);
-        sql += " WHERE $1 = ANY(areas)";
+        conditions.push(`$${values.length} = ANY(areas)`);
       }
-      if (request.query.source_type === "external") sql += request.query.area ? " AND source_type='external'" : " WHERE source_type='external'";
+      if (["faculty", "industry", "external"].includes(request.query.source_type)) {
+        values.push(request.query.source_type);
+        conditions.push(`source_type = $${values.length}`);
+      }
+      const keyword = typeof request.query.q === "string" ? request.query.q.trim().slice(0, 120) : "";
+      if (keyword) {
+        values.push(`%${keyword}%`);
+        conditions.push(`(title ILIKE $${values.length} OR description ILIKE $${values.length} OR organisation_name ILIKE $${values.length})`);
+      }
+      let sql = `SELECT * FROM (${visibleOpportunityQuery(authenticated)}) visible`;
+      if (conditions.length) sql += " WHERE " + conditions.join(" AND ");
       sql += ` ORDER BY created_at DESC, id DESC LIMIT ${request.pageLimit} OFFSET ${request.pageOffset}`;
       const result = await pool.query(sql, values);
       response.json(result.rows);
@@ -289,7 +299,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
            AND (CASE WHEN $2='mine' THEN EXISTS(SELECT 1 FROM industry_opportunity_supervisors own WHERE own.opportunity_id=o.id AND own.faculty_id=$1)
              WHEN $2='awaiting' THEN o.lifecycle_state='open' AND NOT o.supervision_paused AND NOT EXISTS(SELECT 1 FROM industry_opportunity_supervisors own WHERE own.opportunity_id=o.id AND own.faculty_id=$1)
              ELSE TRUE END)
-         GROUP BY o.id, lead.fixture_id, lead.display_name
+         GROUP BY o.id, lead.id, lead.fixture_id, lead.display_name
          ORDER BY o.created_at DESC LIMIT ${request.pageLimit} OFFSET ${request.pageOffset}`, [faculty.id, request.query.scope || "all"]
       );
       response.json(result.rows);

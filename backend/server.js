@@ -417,6 +417,11 @@ app.get("/api/faculty", async (request, response, next) => {
       `);
     }
 
+    const keyword = typeof request.query.q === "string" ? request.query.q.trim().slice(0, 120) : "";
+    if (keyword) {
+      values.push(`%${keyword}%`);
+      conditions.push(`(f.display_name ILIKE $${values.length} OR f.bio ILIKE $${values.length})`);
+    }
     const result = await pool.query(
       `
       SELECT
@@ -565,6 +570,11 @@ app.get("/api/projects", async (request, response, next) => {
       conditions.push(`p.term = $${values.length}`);
     }
 
+    const keyword = typeof request.query.q === "string" ? request.query.q.trim().slice(0, 120) : "";
+    if (keyword) {
+      values.push(`%${keyword}%`);
+      conditions.push(`(p.title ILIKE $${values.length} OR p.description ILIKE $${values.length} OR f.display_name ILIKE $${values.length})`);
+    }
     const result = await pool.query(
       `
       SELECT

@@ -25,7 +25,7 @@ function titleCase(value) {
 
 function statePill(value) {
   const state = String(value || "unknown");
-  return `<span class="state state-${escapeHtml(state)}">${escapeHtml(titleCase(state))}</span>`;
+  return `<span class="state state-${escapeHtml(state)}">${escapeHtml(({"open":"Available", "proposed":"Awaiting responses", "partly-confirmed":"Some students confirmed", "matched":"Match agreed", "awaiting-supervisor":"Awaiting a supervisor", "not-seen":"Update unavailable", "malformed":"Incomplete record", "not-contacted":"Not contacted"})[state] || titleCase(state))}</span>`;
 }
 
 function tags(items) {
@@ -175,15 +175,15 @@ function externalOpportunityCard(item) {
   const providerLink = safeExternalLink(item.authoritative_url, `View / apply through ${sourceName}`);
   const lastSuccessful = dateText(item.last_successful_sync_at || item.source_synced_at);
   const changed = Array.isArray(item.changed_fields) && item.changed_fields.length
-    ? `<p class="meta"><strong>Provider update:</strong> ${escapeHtml(item.changed_fields.join(', '))} changed in the most recent provider update.</p>`
+    ? `<p class="meta"><strong>Provider update:</strong> ${escapeHtml(item.changed_fields.map(field => ({application_deadline:'application deadline',authoritative_url:'provider link',source_status:'provider availability'})[field] || field.replaceAll('_',' ')).join(', '))} changed in the most recent provider update.</p>`
     : '';
   const stale = item.external_status === 'not-seen';
   const withdrawn = item.external_status === 'withdrawn';
   const freshness = withdrawn
     ? `<p class="notice"><strong>Provider withdrew this listing.</strong> Last confirmed source update: ${lastSuccessful}. Its last-known content is retained for context; the provider link is authoritative.</p>`
     : stale
-    ? `<p class="notice"><strong>May be stale.</strong> This provider record was not seen in the latest successful sync. Last successful source sync: ${lastSuccessful}. This is its last-known content, not an active provider withdrawal; check the provider link for the current listing.</p>`
-    : `<p class="meta"><strong>Source freshness:</strong> Last successful sync ${lastSuccessful}.</p>`;
+    ? `<p class="notice"><strong>May be stale.</strong> This provider record was not seen in the latest provider update. Last provider update: ${lastSuccessful}. This is its last-known content, not an active provider withdrawal; check the provider link for the current listing.</p>`
+    : `<p class="meta"><strong>Last checked:</strong> Last provider update ${lastSuccessful}.</p>`;
   const supportCount = Number(item.external_support_count || 0);
   const support = supportCount
     ? `<p class="meta"><strong>Algoma-local faculty support:</strong> Available (${escapeHtml(String(supportCount))} verified faculty member${supportCount === 1 ? '' : 's'}). This is not provider endorsement, selection, or eligibility.</p>`
@@ -210,13 +210,13 @@ function externalFacultyCard(item) {
   const sourceName = item.external_source_name || item.organisation_name || 'External provider';
   const sourceLink = safeExternalLink(item.authoritative_url, `Open provider record at ${sourceName}`);
   const changed = Array.isArray(item.changed_fields) && item.changed_fields.length
-    ? `<p class="meta"><strong>Most recent provider update:</strong> ${escapeHtml(item.changed_fields.join(', '))}.</p>`
+    ? `<p class="meta"><strong>Most recent provider update:</strong> ${escapeHtml(item.changed_fields.map(field => ({application_deadline:'application deadline',authoritative_url:'provider link',source_status:'provider availability'})[field] || field.replaceAll('_',' ')).join(', '))}.</p>`
     : '';
   const stale = item.external_status === 'withdrawn'
     ? `<p class="notice"><strong>Provider withdrew this listing.</strong> Last confirmed source update: ${dateText(item.last_successful_sync_at || item.source_synced_at)}. Its last-known content is retained for context.</p>`
     : item.external_status === 'not-seen'
-    ? `<p class="notice"><strong>May be stale.</strong> Not seen in the latest successful source sync (${dateText(item.last_successful_sync_at || item.source_synced_at)}); last-known data is retained.</p>`
-    : `<p class="meta"><strong>Last successful source sync:</strong> ${dateText(item.last_successful_sync_at || item.source_synced_at)}</p>`;
+    ? `<p class="notice"><strong>May be stale.</strong> Not seen in the latest provider update (${dateText(item.last_successful_sync_at || item.source_synced_at)}); last-known data is retained.</p>`
+    : `<p class="meta"><strong>Last provider update:</strong> ${dateText(item.last_successful_sync_at || item.source_synced_at)}</p>`;
   return `<article class="card external-card"><p class="eyebrow">External opportunity · ${escapeHtml(sourceName)}</p><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.description)}</p>${stale}${changed}<p class="meta">Marking support is an Algoma-local statement that you are willing to support students pursuing the opportunity. Discussion still happens by email; it is not an application, provider endorsement, selection, or eligibility decision.</p><div>${tags(item.areas)}</div><div class="actions"><button type="button" data-external-interest="${escapeHtml(item.id)}" data-external-interest-value="true">I can support students pursuing this</button><button type="button" class="secondary" data-external-interest="${escapeHtml(item.id)}" data-external-interest-value="false">Remove my support</button></div>${sourceLink ? `<p class="actions">${sourceLink}</p>` : ''}</article>`;
 }
 
@@ -304,11 +304,13 @@ function facultyCard(person) {
 
 async function loadDiscovery() {
   const area = $("#area").value;
-  const filters = area ? { area } : {};
+  const keyword = $("#search").value.trim();
+  const source = $("#source-type").value;
+  const filters = { ...(area ? {area} : {}), ...(keyword ? {q:keyword} : {}) };
   await Promise.all([
     pagedList("projects", "/api/projects", filters, rows => rows.map(projectCard).join(""), "No faculty projects match this filter.", bindContactActions),
     pagedList("faculty", "/api/faculty", filters, rows => rows.map(facultyCard).join(""), "No faculty match this filter.", bindContactActions),
-    pagedList("opportunities", "/api/opportunities", filters, rows => rows.map(opportunityCard).join(""), "No available opportunities match this filter."),
+    pagedList("opportunities", "/api/opportunities", {...filters,...(source ? {source_type:source} : {})}, rows => rows.map(opportunityCard).join(""), "No available opportunities match this filter."),
     loadShowcase(),
   ]);
   $("#status").textContent = "";
@@ -405,7 +407,7 @@ function studentMatchCard(match) {
     <p class="meta"><strong>Responses so far:</strong></p>${studentList(match)}
     ${runNote ? `<p class="meta">${runNote}</p>` : ""}
     ${canRespond ? `<div class="actions"><button type="button" data-student-match-action="confirm" data-match-id="${escapeHtml(id)}">Confirm my interest</button><button type="button" class="secondary" data-student-match-action="decline" data-match-id="${escapeHtml(id)}">Decline</button></div>` : ""}
-    ${canCorrect ? correctionForm(id) : ""}${correctionHistory(match)}${historyButton(match.opportunity_fixture_id || match.opportunity_id)}</article>`;
+    ${canCorrect ? correctionForm(id) : ""}${correctionHistory(match)}</article>`;
 }
 
 function outcomeCard(outcome, role) {
@@ -1070,10 +1072,27 @@ $("#staff-queue").addEventListener("submit", async event => {
   } finally { button.disabled = false; }
 });
 
-$("#area").addEventListener("change", () => {
+function applyDiscoveryFilters() {
   ["faculty", "opportunities", "projects"].forEach(id => pageOffsets.delete(id));
+  const url = new URL(window.location.href);
+  for (const [key, id] of [["q","search"],["area","area"],["source_type","source-type"]]) {
+    const value = $("#" + id).value.trim();
+    if (value) url.searchParams.set(key,value);
+    else url.searchParams.delete(key);
+  }
+  window.history.pushState({}, "", url);
   loadDiscovery();
-});
+}
+function restoreDiscoveryFilters() {
+  const params = new URLSearchParams(window.location.search);
+  for (const [key,id] of [["q","search"],["area","area"],["source_type","source-type"]]) $("#" + id).value = params.get(key) || "";
+}
+$("#discovery-form").addEventListener("submit", event => {event.preventDefault(); applyDiscoveryFilters();});
+$("#area").addEventListener("change", applyDiscoveryFilters);
+$("#source-type").addEventListener("change", applyDiscoveryFilters);
+$("#clear-search").addEventListener("click", () => { $("#discovery-form").reset(); applyDiscoveryFilters(); $("#search").focus(); });
+window.addEventListener("popstate", () => { restoreDiscoveryFilters(); ["faculty","opportunities","projects"].forEach(id=>pageOffsets.delete(id)); loadDiscovery(); });
+restoreDiscoveryFilters();
 
 $("#availability-form").addEventListener("submit", async (event) => {
   event.preventDefault();

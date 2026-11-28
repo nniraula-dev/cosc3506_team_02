@@ -84,14 +84,28 @@
     .panel,.card,fieldset,.fields > *, .discover-content { min-width:0; overflow-wrap:anywhere; }
     @media(max-width:600px) { .grid,.workspace-grid { grid-template-columns:minmax(0,1fr); } }
     @media(prefers-reduced-motion:reduce) { * { scroll-behavior:auto!important; transition:none!important; } }
+    .skip-link { position:absolute; top:-100px; left:1rem; z-index:10; padding:.7rem 1rem; background:#fff; border:2px solid var(--teal); border-radius:8px; }
+    .skip-link:focus { top:.5rem; }
+    .site-nav { background:#fff; border-bottom:1px solid var(--line); }
+    .site-nav .inner { display:flex; flex-wrap:wrap; gap:.4rem 1.4rem; padding:.7rem 1rem; }
+    .site-nav a { font-weight:650; text-decoration:none; padding:.4rem 0; }
+    html { scroll-padding-top:1rem; }
+    #discovery-form h2 { margin-top:0; }
+    button,input,select { min-height:44px; }
+    @media(max-width:600px) { .site-nav .inner { gap:.25rem 1rem; font-size:.88rem; } .site-nav a { min-height:44px; display:flex; align-items:center; } }
   </style>
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
 <header><div class="inner"><h1>Algoma Opportunity Registry</h1><p>Faculty research, supervised projects, and industry opportunities for students.</p></div></header>
-<main>
+<nav class="site-nav" aria-label="Main navigation"><div class="inner"><a href="#discover-heading">Discover</a><a href="#showcase-heading">Completed work</a><a href="#intake-heading">Submit an opportunity</a><a href="#auth-heading">My workspace</a></div></nav>
+<main id="main-content" tabindex="-1">
   <div class="discover-layout">
   <div class="discover-content">
-  <section class="panel" aria-label="Discovery filters"><label for="area">Filter by research or project area</label><select id="area"><option value="">All research areas</option><option>Artificial Intelligence</option><option>Cybersecurity</option><option>Human-Computer Interaction</option><option>Data Science</option><option>Software Engineering</option></select></section>
+  <section class="panel" aria-labelledby="discover-heading"><h2 id="discover-heading">Find your next research opportunity</h2>
+  <form id="discovery-form" role="search"><div class="fields"><label class="wide" for="search">Search projects, faculty and opportunities<input id="search" name="q" type="search" maxlength="120" placeholder="Try accessibility, data science or a faculty name" autocomplete="off"></label>
+  <label for="area">Research area<select id="area"><option value="">All research areas</option><option>Artificial Intelligence</option><option>Cybersecurity</option><option>Human-Computer Interaction</option><option>Data Science</option><option>Software Engineering</option></select></label><label for="source-type">Opportunity type<select id="source-type"><option value="">All opportunities</option><option value="faculty">Faculty opportunities</option><option value="industry">Industry opportunities</option><option value="external">External providers</option></select></label></div>
+  <div class="actions"><button type="submit">Search</button><button type="button" class="secondary" id="clear-search">Clear filters</button></div><p class="meta">Project and faculty results use your search and research area. Opportunity type applies to supervised and external listings.</p></form></section>
   <p id="status" aria-live="polite">Loading opportunities…</p>
   <section><h2>Supervised opportunities and external listings</h2><p class="privacy-note">Browse Algoma-supervised opportunities alongside provider-owned opportunities. External listings remain controlled by their named provider.</p><div id="opportunities" class="grid"></div><nav id="opportunities-pages" class="paging" aria-label="Opportunity pages" hidden></nav></section>
   <section><h2>Faculty Projects</h2><div id="projects" class="grid"></div><nav id="projects-pages" class="paging" aria-label="Faculty project pages" hidden></nav></section>
