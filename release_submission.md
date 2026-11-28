@@ -16,7 +16,7 @@ The private Reviewer test access section in Moodle Online text supplies student,
 
 ## Release-specific evidence
 
-The enhanced candidate adds database-backed keyword search across projects, faculty and opportunities, combined research-area and provider filters, shareable search URLs, browser back/forward support, bounded pagination, direct section navigation, a keyboard skip link and mobile form layouts. Search runs before pagination. Faculty queues have been tested through their normal UI.
+The enhanced candidate presents option-based discovery for Everything, Projects, Faculty and Opportunities, with research-area and provider filters, shareable choice URLs, browser back/forward support and bounded pagination. Existing keyword links and the database-backed keyword API remain supported. A licensed, locally bundled student-collaboration photograph uses a muted teal overlay above readable white cards. Native radio controls support keyboard arrows and visible focus. Faculty queues have been tested through their normal UI.
 
 All five recovery cases are staged on the deployed data. Staff restore expired O-303 and withdrawn O-305 through status correction. S02 corrects their own M-404 confirmation, retaining the match and completed outcomes. Staff correct O-302 partner engagement. S02 withdraws R-501 public consent. Each correction retains record identity and attributable history. Earlier QA collaborations on O-303 remain in a preceding opportunity run.
 

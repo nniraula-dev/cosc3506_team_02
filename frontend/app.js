@@ -302,18 +302,30 @@ function facultyCard(person) {
     ${contactAction(person.fixture_id, person)}</article>`;
 }
 
+let keywordFromLink = "";
+let discoveryRequestNumber = 0;
+
 async function loadDiscovery() {
+  const requestNumber = ++discoveryRequestNumber;
   const area = $("#area").value;
-  const keyword = $("#search").value.trim();
   const source = $("#source-type").value;
-  const filters = { ...(area ? {area} : {}), ...(keyword ? {q:keyword} : {}) };
+  const browse = $("input[name='browse']:checked").value;
+  const filters = { ...(area ? {area} : {}), ...(keywordFromLink ? {q:keywordFromLink} : {}) };
+  const visible = id => browse === "all" || browse === id;
+  for (const id of ["projects", "faculty", "opportunities"]) $("#" + id + "-section").hidden = !visible(id);
+  $("#opportunity-type-filter").hidden = !visible("opportunities");
+  $("#status").textContent = "Updating results…";
   await Promise.all([
-    pagedList("projects", "/api/projects", filters, rows => rows.map(projectCard).join(""), "No faculty projects match this filter.", bindContactActions),
-    pagedList("faculty", "/api/faculty", filters, rows => rows.map(facultyCard).join(""), "No faculty match this filter.", bindContactActions),
-    pagedList("opportunities", "/api/opportunities", {...filters,...(source ? {source_type:source} : {})}, rows => rows.map(opportunityCard).join(""), "No available opportunities match this filter."),
+    visible("projects") && pagedList("projects", "/api/projects", filters, rows => rows.map(projectCard).join(""), "No faculty projects match these choices.", bindContactActions),
+    visible("faculty") && pagedList("faculty", "/api/faculty", filters, rows => rows.map(facultyCard).join(""), "No faculty match these choices.", bindContactActions),
+    visible("opportunities") && pagedList("opportunities", "/api/opportunities", {...filters,...(source ? {source_type:source} : {})}, rows => rows.map(opportunityCard).join(""), "No available opportunities match these choices."),
     loadShowcase(),
   ]);
-  $("#status").textContent = "";
+  if (requestNumber !== discoveryRequestNumber) return;
+  const label = {all:"All results",projects:"Faculty projects",faculty:"Faculty directory",opportunities:"Opportunities"}[browse];
+  $("#status").textContent = keywordFromLink
+    ? `Results for “${keywordFromLink}”. Clear filters to browse everything.`
+    : `${label}${area ? " in " + area : " across all research areas"}.`;
 }
 
 function bindContactActions(root) {
@@ -1086,8 +1098,13 @@ $("#staff-queue").addEventListener("submit", async event => {
 
 function applyDiscoveryFilters() {
   ["faculty", "opportunities", "projects"].forEach(id => pageOffsets.delete(id));
+  keywordFromLink = "";
   const url = new URL(window.location.href);
-  for (const [key, id] of [["q","search"],["area","area"],["source_type","source-type"]]) {
+  url.searchParams.delete("q");
+  const browse = $("input[name='browse']:checked").value;
+  if (browse === "all") url.searchParams.delete("browse");
+  else url.searchParams.set("browse",browse);
+  for (const [key, id] of [["area","area"],["source_type","source-type"]]) {
     const value = $("#" + id).value.trim();
     if (value) url.searchParams.set(key,value);
     else url.searchParams.delete(key);
@@ -1097,13 +1114,27 @@ function applyDiscoveryFilters() {
 }
 function restoreDiscoveryFilters() {
   const params = new URLSearchParams(window.location.search);
-  for (const [key,id] of [["q","search"],["area","area"],["source_type","source-type"]]) $("#" + id).value = params.get(key) || "";
+  keywordFromLink = (params.get("q") || "").slice(0,120);
+  const browse = params.get("browse") || "all";
+  $("#discovery-form").querySelectorAll("input[name='browse']").forEach(input => {
+    input.checked = input.value === (["all","projects","faculty","opportunities"].includes(browse) ? browse : "all");
+  });
+  for (const [key,id] of [["area","area"],["source_type","source-type"]]) $("#" + id).value = params.get(key) || "";
 }
-$("#discovery-form").addEventListener("submit", event => {event.preventDefault(); applyDiscoveryFilters();});
+$("#discovery-form").addEventListener("submit", event => { event.preventDefault(); applyDiscoveryFilters(); });
+$("#discovery-form").querySelectorAll("input[name='browse']").forEach(input => input.addEventListener("change",applyDiscoveryFilters));
 $("#area").addEventListener("change", applyDiscoveryFilters);
 $("#source-type").addEventListener("change", applyDiscoveryFilters);
-$("#clear-search").addEventListener("click", () => { $("#discovery-form").reset(); applyDiscoveryFilters(); $("#search").focus(); });
-window.addEventListener("popstate", () => { restoreDiscoveryFilters(); ["faculty","opportunities","projects"].forEach(id=>pageOffsets.delete(id)); loadDiscovery(); });
+$("#clear-search").addEventListener("click", () => {
+  $("#discovery-form").reset();
+  applyDiscoveryFilters();
+  $("input[name='browse']:checked").focus();
+});
+window.addEventListener("popstate", () => {
+  restoreDiscoveryFilters();
+  ["faculty","opportunities","projects"].forEach(id=>pageOffsets.delete(id));
+  loadDiscovery();
+});
 restoreDiscoveryFilters();
 
 $("#availability-form").addEventListener("submit", async (event) => {

@@ -6,12 +6,13 @@
   <style>
     :root { --ink:#172033; --muted:#5c687b; --line:#dbe2ea; --paper:#fff; --canvas:#f4f6f8; --teal:#176b68; --teal-dark:#115957; --soft-teal:#e9f3f2; }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:linear-gradient(180deg,#eef2f4 0,#f7f8fa 18rem,#f4f6f8 100%); color:var(--ink); line-height:1.55; }
-    header { background:linear-gradient(90deg,rgba(15,32,47,.98) 0%,rgba(20,41,57,.92) 43%,rgba(20,41,57,.38) 72%,rgba(20,41,57,.18) 100%),url("assets/research-workspace-hero.png") center 48% / cover no-repeat; color:#fff; padding:2.7rem 1.5rem 2.45rem; border-bottom:4px solid var(--teal); }
+    body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:radial-gradient(ellipse at top right,rgba(167,202,180,.42),transparent 60%),linear-gradient(180deg,#eef3ee,#f6f8f6 40rem,#f1f5f2); color:var(--ink); line-height:1.55; }
+    header { background:linear-gradient(90deg,rgba(13,39,40,.94) 0%,rgba(17,47,45,.76) 34%,rgba(22,42,37,.16) 72%),url("assets/campus-students.webp") center 42% / cover no-repeat; color:#fff; padding:5rem 1.5rem 4.5rem; min-height:360px; display:flex; align-items:center; border-bottom:4px solid #b1c7b3; }
     .inner,main { max-width:1120px; margin:auto; }
-    header .inner { position:relative; padding-left:1.15rem; border-left:2px solid rgba(255,255,255,.48); }
+    header .inner { width:100%; position:relative; padding-left:1.15rem; border-left:2px solid rgba(255,255,255,.48); }
     h1 { margin:0 0 .28rem; font-size:clamp(1.65rem,4vw,2.25rem); letter-spacing:-.035em; line-height:1.12; }
-    header p { margin:0; color:#d8e4e8; max-width:44rem; }
+    header h1 { max-width:32rem; }
+    header p { margin:.75rem 0 0; color:#e8efea; max-width:29rem; font-size:1.05rem; }
     main { padding:1.7rem 1rem 3.5rem; }
     h2 { margin:2.55rem 0 .85rem; font-size:1.18rem; letter-spacing:-.012em; display:flex; align-items:center; gap:.65rem; }
     h2::before { content:""; width:.35rem; height:1.15rem; border-radius:99px; background:var(--teal); }
@@ -93,6 +94,17 @@
     #discovery-form h2 { margin-top:0; }
     button,input,select { min-height:44px; }
     @media(max-width:600px) { .site-nav .inner { gap:.25rem 1rem; font-size:.88rem; } .site-nav a { min-height:44px; display:flex; align-items:center; } }
+    .browse-picker { margin:1rem 0 1.25rem; }
+    .browse-picker legend { font-size:.95rem; margin-bottom:.6rem; }
+    .browse-options { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.5rem; }
+    .browse-options label { position:relative; margin:0; cursor:pointer; }
+    .browse-options input { position:absolute; opacity:0; width:1px; height:1px; min-height:0; }
+    .browse-options span { display:flex; align-items:center; justify-content:center; min-height:48px; padding:.7rem .35rem; border:1px solid #c8d6cc; border-radius:10px; color:#36574a; background:#f5f8f4; font-size:.88rem; transition:background .15s ease,border-color .15s ease; }
+    .browse-options input:checked + span { background:#176b68; color:#fff; border-color:#176b68; box-shadow:0 3px 8px rgba(23,107,104,.15); }
+    .browse-options input:focus-visible + span { outline:3px solid #195b83; outline-offset:3px; }
+    .photo-credit { padding:1rem; text-align:center; color:#66776c; font-size:.78rem; }
+    [hidden] { display:none!important; }
+    @media(max-width:600px) { header { min-height:400px; padding:2rem 1rem; align-items:flex-end; background-image:linear-gradient(0deg,rgba(11,39,39,.96) 0%,rgba(16,44,41,.7) 45%,rgba(16,44,41,.12) 100%),url("assets/campus-students.webp"); background-position:59% center; } header h1 { max-width:22rem; } .browse-options { grid-template-columns:repeat(2,minmax(0,1fr)); } }
   </style>
 </head>
 <body>
@@ -103,13 +115,19 @@
   <div class="discover-layout">
   <div class="discover-content">
   <section class="panel" aria-labelledby="discover-heading"><h2 id="discover-heading">Find your next research opportunity</h2>
-  <form id="discovery-form" role="search"><div class="fields"><label class="wide" for="search">Search projects, faculty and opportunities<input id="search" name="q" type="search" maxlength="120" placeholder="Try accessibility, data science or a faculty name" autocomplete="off"></label>
-  <label for="area">Research area<select id="area"><option value="">All research areas</option><option>Artificial Intelligence</option><option>Cybersecurity</option><option>Human-Computer Interaction</option><option>Data Science</option><option>Software Engineering</option></select></label><label for="source-type">Opportunity type<select id="source-type"><option value="">All opportunities</option><option value="faculty">Faculty opportunities</option><option value="industry">Industry opportunities</option><option value="external">External providers</option></select></label></div>
-  <div class="actions"><button type="submit">Search</button><button type="button" class="secondary" id="clear-search">Clear filters</button></div><p class="meta">Project and faculty results use your search and research area. Opportunity type applies to supervised and external listings.</p></form></section>
+  <form id="discovery-form" role="search" aria-label="Browse research opportunities">
+  <fieldset class="browse-picker"><legend>What would you like to explore?</legend><div class="browse-options">
+    <label><input type="radio" name="browse" value="all" checked><span>Everything</span></label>
+    <label><input type="radio" name="browse" value="projects"><span>Projects</span></label>
+    <label><input type="radio" name="browse" value="faculty"><span>Faculty</span></label>
+    <label><input type="radio" name="browse" value="opportunities"><span>Opportunities</span></label>
+  </div></fieldset>
+  <div class="fields"><label for="area">Research area<select id="area"><option value="">All research areas</option><option>Artificial Intelligence</option><option>Cybersecurity</option><option>Human-Computer Interaction</option><option>Data Science</option><option>Software Engineering</option></select></label><label for="source-type" id="opportunity-type-filter">Opportunity type<select id="source-type"><option value="">All opportunities</option><option value="faculty">Faculty opportunities</option><option value="industry">Industry opportunities</option><option value="external">External providers</option></select></label></div>
+  <div class="actions"><button type="button" class="secondary" id="clear-search">Clear filters</button></div></form></section>
   <p id="status" aria-live="polite">Loading opportunities…</p>
-  <section><h2>Supervised opportunities and external listings</h2><p class="privacy-note">Browse Algoma-supervised opportunities alongside provider-owned opportunities. External listings remain controlled by their named provider.</p><div id="opportunities" class="grid"></div><nav id="opportunities-pages" class="paging" aria-label="Opportunity pages" hidden></nav></section>
-  <section><h2>Faculty Projects</h2><div id="projects" class="grid"></div><nav id="projects-pages" class="paging" aria-label="Faculty project pages" hidden></nav></section>
-  <section><h2>Faculty</h2><div id="faculty" class="grid"></div><nav id="faculty-pages" class="paging" aria-label="Faculty directory pages" hidden></nav></section>
+  <section id="opportunities-section"><h2>Supervised opportunities and external listings</h2><p class="privacy-note">Browse Algoma-supervised opportunities alongside provider-owned opportunities. External listings remain controlled by their named provider.</p><div id="opportunities" class="grid"></div><nav id="opportunities-pages" class="paging" aria-label="Opportunity pages" hidden></nav></section>
+  <section id="projects-section"><h2>Faculty Projects</h2><div id="projects" class="grid"></div><nav id="projects-pages" class="paging" aria-label="Faculty project pages" hidden></nav></section>
+  <section id="faculty-section"><h2>Faculty</h2><div id="faculty" class="grid"></div><nav id="faculty-pages" class="paging" aria-label="Faculty directory pages" hidden></nav></section>
   </div>
   <aside class="side-rail panel" aria-label="Explore research pathways"><img src="assets/research-pathways-sidebar.png" alt="Illustration of a laptop, notebook, connected research nodes, and a campus library"><div class="side-copy"><h2>Find your pathway</h2><p>Start where your curiosity is, then connect with a faculty member or a supervised opportunity.</p><ul class="path-list"><li>Explore research areas</li><li>Read faculty project details</li><li>Make first contact by email</li></ul></div></aside>
   </div>
@@ -148,4 +166,4 @@
       <button id="notification-switch" type="button" class="secondary" disabled>Change delivery simulation</button><p id="notification-result" aria-live="polite"></p></section>
     <section class="panel"><h3>Opportunity status problems</h3><div id="lifecycle-failures"></div><h3>Recent changes</h3><div id="staff-audit"></div></section>
     <h3>External listing updates</h3><div class="notice">Update the practice listings and review each provider’s last successful update or reported issue.</div><div class="actions"><button type="button" data-run-external-sync="v1">Load initial Mitacs listings</button><button type="button" data-run-external-sync="v2">Load updated Mitacs listings</button><button type="button" class="secondary" data-simulate-external-failure>Test a provider outage</button></div><p id="operator-sync-result" aria-live="polite"></p><div id="operator-sync-health" class="grid"></div></section>
-</main><script src="config.js"></script><script src="app.js"></script></body></html>
+</main><footer class="photo-credit">Campus photo by <a href="https://unsplash.com/@vitalygariev" target="_blank" rel="noopener noreferrer">Vitaly Gariev</a> on <a href="https://unsplash.com/photos/diverse-group-of-students-gathered-around-a-laptop-8gAbl776pc0" target="_blank" rel="noopener noreferrer">Unsplash</a>.</footer><script src="config.js"></script><script src="app.js"></script></body></html>

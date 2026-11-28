@@ -83,10 +83,17 @@
     "Issue creation from each independent reviewer account"
   ],
   "search": {
-    "keyword": "q",
+    "keyword": "q remains available for existing keyword links and API callers.",
     "research_area": "area",
     "opportunity_type": "source_type=faculty|industry|external",
     "verification": "node backend/verify-final-search.js <API URL>",
-    "pagination": "limit (maximum 40), offset; frontend displays 10 per page with one look-ahead record"
+    "pagination": "limit (maximum 40), offset; frontend displays 10 per page with one look-ahead record",
+    "user_interface": "Native radio choices for Everything, Projects, Faculty and Opportunities. Research-area dropdown, conditional opportunity-type dropdown, Clear filters and shareable browse parameter."
+  },
+  "design_asset": {
+    "source": "https://unsplash.com/photos/diverse-group-of-students-gathered-around-a-laptop-8gAbl776pc0",
+    "photographer": "Vitaly Gariev",
+    "license": "https://unsplash.com/license",
+    "local_asset": "frontend/assets/campus-students.webp"
   }
 }
