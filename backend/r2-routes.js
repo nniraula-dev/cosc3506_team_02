@@ -172,6 +172,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
   /* R2-01 through R2-06: public, accountless intake. */
   app.post("/api/intake", async (request, response) => {
     const client = await pool.connect();
+    let notificationDelayed = false;
     try {
       const organisationName = text(request.body.organisation_name);
       const contactName = text(request.body.contact_name);
@@ -216,6 +217,7 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
         await recordNotifications(client, opportunity.id, title, areas.map((area) => area.id));
         await client.query("UPDATE final_operations SET delivered_count=delivered_count+1 WHERE singleton=TRUE");
       } catch {
+        notificationDelayed = true;
         await client.query("ROLLBACK TO SAVEPOINT delivery");
         await client.query("UPDATE final_operations SET failed_count=failed_count+1,last_failure_at=now() WHERE singleton=TRUE");
       }
@@ -224,7 +226,9 @@ module.exports = function registerR2Routes(app, { pool, getAuthenticatedUser }) 
         submission_id: opportunity.submission_id,
         title: opportunity.title,
         status: "awaiting-supervisor",
-        message: "Thank you. Your opportunity is awaiting faculty supervisor support.",
+        message: notificationDelayed
+          ? "Your opportunity was saved. Notifications are delayed, and faculty can still find it in their opportunity list. No resubmission is needed."
+          : "Thank you. Your opportunity is awaiting faculty supervisor support.",
       });
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});

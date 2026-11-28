@@ -1,52 +1,92 @@
 {
-  "release": "R4",
-  "project_option": "Project 2 — Opportunity Registry and Pathway Platform",
-  "chosen_challenge": "R4-20 — Interest survives synchronisation",
+  "release": "FINAL",
+  "team": "team-02",
+  "project_option": "Project 2",
   "deployment_url": "https://cosc3506-team-02-1.onrender.com",
   "backend_url": "https://cosc3506-team-02-1backend.onrender.com",
   "repository_url": "https://github.com/nniraula-dev/cosc3506_team_02",
-  "release_tag": "R4-submission (final tagged commit on project2-r1)",
-  "release_commit": "R4-submission",
-  "verification_status": "Local static and regression suite passed 29/29 checks and the frontend build passed. The additive R4 migration was applied to the deployed Supabase database; deployed backend health, public discovery, and authenticated R4 health/run smoke endpoints returned HTTP 200. The mutation-enabled fixture sequence was intentionally not run against shared production data.",
-  "sync_trigger": {
-    "operator_ui": "Sign in as the staff operator and select Run Mitacs fixture v1 or v2 in External-source operations.",
-    "api": "POST /api/external-sync with {\"fixture\":\"v1\"} or {\"fixture\":\"v2\"}; server-side operator authorization is required.",
-    "failure_simulation": "POST /api/external-sync with {\"simulate_failure\":true}; the endpoint returns an error after recording failure health, without changing external opportunity data."
-  },
+  "release_tag": "FINAL-submission",
+  "release_commit": "FINAL-submission",
+  "setup": "Live instructor recovery/stale-person cases and the equivalent 60 faculty, 180 student, 160 opportunity scale dataset are installed. Reviewer identities are supplied privately in Moodle Online text.",
   "checks": [
     {
-      "requirement_or_scenario": "R4-01 to R4-06: external provenance and handoff",
-      "entry_point": "GET /api/opportunities; external opportunity card",
-      "role": "public visitor or student",
-      "expected_behavior": "Records identify their named provider, show a safe authoritative link, and say the provider controls eligibility, application, and outcome."
+      "requirement_or_scenario": "F-01 to F-05",
+      "description": "Ownership and consent",
+      "entry_point": "/api/faculty/me; /api/projects/:id/manage; /api/outcomes/:id/consent; /api/matches/:id",
+      "role": "student/faculty/staff"
     },
     {
-      "requirement_or_scenario": "R4-08 to R4-12: v1 then v2 sync classification",
-      "entry_point": "POST /api/external-sync; GET /api/external-sync/health; GET /api/external-sync/runs/{runId}/events",
-      "role": "operator",
-      "setup": "Run v1 first, then v2 from the supplied fixture bundle.",
-      "expected_behavior": "v2 reports MX-1005 new, MX-1001/MX-1004 unchanged, MX-1002 changed, MX-1003 not seen, and one malformed record skipped."
+      "requirement_or_scenario": "F-06 to F-08",
+      "description": "Recover five supplied mistakes",
+      "entry_point": "/api/opportunities/:id/lifecycle; /api/matches/:id/correct-confirmation; /api/opportunities/:id/engagement; /api/outcomes/:id/consent",
+      "role": "owner or staff"
     },
     {
-      "requirement_or_scenario": "R4-10 to R4-14: disappearance, failure safety, freshness, and health",
-      "entry_point": "External cards and operator health surface",
-      "role": "student/faculty and operator",
-      "expected_behavior": "MX-1003 retains last-known content and is labelled not seen; a simulated failure changes no record state and exposes a failure reason only to the operator."
+      "requirement_or_scenario": "F-09 to F-12",
+      "description": "Stale people and reassignment",
+      "entry_point": "/api/final/staff/people/:id; /api/final/staff/opportunities/:id/reassign",
+      "role": "staff"
     },
     {
-      "requirement_or_scenario": "R4-15 to R4-20: local faculty support survives source changes (chosen challenge)",
-      "entry_point": "PUT /api/external-opportunities/{id}/interest; POST /api/external-sync",
-      "role": "verified faculty then operator",
-      "setup": "Record support on MX-1002 before v2; for the chosen challenge record support on MX-1003 before it disappears and reappears.",
-      "expected_behavior": "Support remains separate from source-controlled fields and survives change, disappearance, and reappearance without implying provider endorsement."
+      "requirement_or_scenario": "F-13 to F-16",
+      "description": "Failure and browsing fallback",
+      "entry_point": "/api/external-sync; /api/final/notification-simulation",
+      "role": "staff"
     },
     {
-      "requirement_or_scenario": "R4-25 to R4-27: external timing, authorization, and regression",
-      "entry_point": "Discovery, POST /api/external-sync, GET /api/external-sync/health, R1-R3 workflows",
-      "role": "public visitor, ordinary student, verified faculty, and operator",
-      "expected_behavior": "External records are not expired by Algoma timing; non-operators cannot trigger or inspect sync health; prior release workflows continue to work."
+      "requirement_or_scenario": "F-17 to F-19",
+      "description": "Scale and bounded lists",
+      "entry_point": "backend/load-final-scale.js; /api/projects?limit=20&offset=20; /api/final/staff/queue",
+      "role": "public/staff"
+    },
+    {
+      "requirement_or_scenario": "F-20 to F-22",
+      "description": "Keyboard, mobile and wording",
+      "entry_point": "Frontend search, profile, match-correction and staff forms. Chrome mobile emulation at 390 CSS pixels, keyboard navigation and visible-focus styles.",
+      "role": "all"
+    },
+    {
+      "requirement_or_scenario": "F-23 to F-24",
+      "description": "Protected operations",
+      "entry_point": "/api/final/operations; /api/external-sync/health; /api/final/history/:id",
+      "role": "staff/supervisor"
+    },
+    {
+      "requirement_or_scenario": "F-25 to F-27",
+      "description": "Regression, launch readiness, version",
+      "entry_point": "release_submission.md; backend/verify-final.js; backend/verify-final-match.js",
+      "role": "evaluator"
     }
   ],
-  "fixture_setup": "Use a disposable or evaluator-controlled database. For a fresh database, apply schema.sql, then run node backend/seed-r1.js, npm --prefix backend run seed:r2, and npm --prefix backend run seed:r3. For an existing R1–R3 database, apply r4_migration.sql. Run R4 QA only with a reset plan; never run mutation-enabled fixture checks against shared production data.",
-  "test_access": "Use instructor-approved passwordless test-mode accounts. The R3 fixture includes r3.staff@algomau.ca as operator and the linked R3 faculty accounts. Do not commit passwords, tokens, challenge codes, or database credentials."
+  "failure_simulations": {
+    "sync": "Staff source operations, Simulate provider failure. Retry v1 or v2.",
+    "notification": "Staff delivery simulation switch. Submit intake and browse faculty queue. Turn switch off afterwards."
+  },
+  "recovery_actions": {
+    "RC-01": "Staff restore O-303 to open",
+    "RC-02": "Staff or Priya restore O-305",
+    "RC-03": "S02 correct own M-404 confirmation",
+    "RC-04": "Staff correct O-302 engagement to not-contacted",
+    "RC-05": "S02 withdraw R-501 public consent"
+  },
+  "scale_evidence": {
+    "environment": "isolated PostgreSQL and deployed course site",
+    "faculty": 60,
+    "students": 180,
+    "opportunities": 160,
+    "first_page_records": 20,
+    "first_page_json_characters": 7547,
+    "loader": "backend/load-final-scale.js (ordinary product APIs, four people at a time, safe publication resume)"
+  },
+  "unverified": [
+    "Physical-phone testing",
+    "Issue creation from each independent reviewer account"
+  ],
+  "search": {
+    "keyword": "q",
+    "research_area": "area",
+    "opportunity_type": "source_type=faculty|industry|external",
+    "verification": "node backend/verify-final-search.js <API URL>",
+    "pagination": "limit (maximum 40), offset; frontend displays 10 per page with one look-ahead record"
+  }
 }

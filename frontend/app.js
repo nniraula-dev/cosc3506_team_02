@@ -641,6 +641,18 @@ async function facultyWorkspace(profile) {
     fields.inquiry_preference.value = faculty.inquiry_preference || "general";
     fields.external_links.value = (faculty.external_links || []).join("\n");
     $("#faculty-public-profile-link").innerHTML = faculty.public_profile ? publicProfileLink(faculty, "faculty") : "Your faculty profile is private.";
+    const departed = faculty.account_status === "departed";
+    for (const id of ["faculty-profile-form","subscription-form","faculty-opportunities","awaiting-opportunities","external-faculty-opportunities"]) {
+      $("#" + id).closest("section").hidden = departed;
+    }
+    if (departed) {
+      show($("#faculty-r3-result"), "Your account keeps your past collaborations and outcomes. Contact staff to change your availability.");
+      await Promise.all([
+        pagedList("faculty-matches", "/api/matches/mine", {}, rows => rows.map(facultyMatchCard).join(""), "No match records yet."),
+        pagedList("faculty-outcomes", "/api/outcomes/mine", {}, rows => rows.map(row => outcomeCard(row, "faculty")).join(""), "No outcomes involving you yet.", bindFacultyDynamicControls),
+      ]);
+      return;
+    }
     const [subscriptions, notifications] = await Promise.all([
       request("/api/faculty/me/subscriptions"), request("/api/faculty/me/notifications"),
     ]);
@@ -1111,9 +1123,9 @@ $("#intake-form").addEventListener("submit", async (event) => {
   const data = Object.fromEntries(new FormData(form));
   data.areas = checkedAreas(form);
   try {
-    await request("/api/intake", { method: "POST", ...jsonOptions(data) });
+    const saved = await request("/api/intake", { method: "POST", ...jsonOptions(data) });
     form.reset();
-    show($("#intake-result"), "Thanks — your opportunity is awaiting faculty supervisor support.");
+    show($("#intake-result"), saved.message || "Your opportunity was saved and is awaiting faculty supervisor support.");
   } catch (error) {
     show($("#intake-result"), error.message, true);
   }

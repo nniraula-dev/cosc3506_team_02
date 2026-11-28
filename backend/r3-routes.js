@@ -404,7 +404,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       let opportunity = await findOpportunity(client, request.params.identifier, true);
       const viewer = await getAuthenticatedUser(request);
       const access = await client.query(
-        `SELECT bool_or(f.public_profile AND f.verified_faculty AND f.account_status = 'active') AS public_supervisor,
+        `SELECT bool_or(f.public_profile AND f.verified_faculty) AS public_supervisor,
                 bool_or(f.user_id = $2) AS owner
          FROM industry_opportunity_supervisors s JOIN faculty f ON f.id = s.faculty_id
          WHERE s.opportunity_id = $1`,
@@ -412,7 +412,7 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       );
       const { public_supervisor, owner } = access.rows[0];
       if (!viewer?.is_admin && !owner &&
-          (opportunity.status !== "supervised" || !public_supervisor || opportunity.supervision_paused)) {
+          (opportunity.status !== "supervised" || !public_supervisor)) {
         throw notFound("Opportunity not found.");
       }
       const { run } = await refreshExpiry(client, opportunity);

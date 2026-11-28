@@ -1,3 +1,11 @@
+# Final release evaluation
+
+Use `release_submission.md` and `evaluation_adapter.json` for the Final candidate. The `FINAL-submission` tag identifies the assessed version. Reviewer access details are supplied privately in Moodle Online text.
+
+The final scale loader uses ordinary product APIs. Run `node backend/load-final-scale.js <API URL>` after schema setup and the R1–R3 fixtures. It can resume existing scale projects and complete unfinished publication. Run `node backend/verify-final-search.js <API URL>` for read-only discovery checks. Recovery mutation verifiers require a disposable local instance.
+
+For an existing R4 database, run `npm --prefix backend run final:migrate` with its configured database connection. `backend/prepare-final-fixtures.js` stages only the instructor's named Final cases while retaining previous opportunity runs and outcomes.
+
 # Phase 0 — Setup Guide and Milestone Checks
 
 This is the supported beginner path for COSC 3506 Phase 0:

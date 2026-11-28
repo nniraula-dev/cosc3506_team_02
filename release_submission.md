@@ -1,95 +1,37 @@
-Chosen challenge: R4-20 — Interest survives synchronisation
-
 # Release Submission
 
-Release: R4
-Team: Nitesh Niraula, Sushrit Aryal, Chirag Kaushal
+Release: FINAL
+Team: team-02
 Project Option: Project 2 — Opportunity Registry and Pathway Platform
 Deployment: https://cosc3506-team-02-1.onrender.com
 Backend: https://cosc3506-team-02-1backend.onrender.com
 Repository: https://github.com/nniraula-dev/cosc3506_team_02
-Release tag: `R4-submission` — final tagged commit on `project2-r1`
-Adapter: `evaluation_adapter.json`
+Release tag: FINAL-submission
+Commit: Resolve the FINAL-submission tag to its full commit SHA
+Adapter: evaluation_adapter.json
 
-## Chosen challenge
+## Test accounts
 
-R4-20 — Interest survives synchronisation. Faculty support is stored as
-Algoma-local data, separate from source-controlled opportunity fields. It is
-therefore retained when an opportunity changes, disappears from a successful
-sync, and later reappears.
+The private Reviewer test access section in Moodle Online text supplies student, verified-faculty, departed-faculty and staff/operator identities. Request a short-lived code on the website, then select Sign in. Accounts and tokens are excluded from public release documentation.
 
-## Implemented scope
+## Release-specific evidence
 
-- A source-neutral external-source model, with Mitacs as the supplied synthetic
-  adapter rather than the model itself.
-- Safe normalisation of imported titles, descriptions, URLs, dates, and areas;
-  external text is rendered as text and cannot change local state.
-- v1/v2 synchronisation with auditable `new`, `unchanged`, `changed`,
-  `not-seen`, and `malformed` classifications. A malformed record is skipped
-  without failing the remaining run.
-- Last-known data for records missing from a successful source feed, with an
-  explicit stale/not-seen label rather than deletion.
-- A failure-safe path: failed provider responses record operator-visible health
-  information without changing external opportunity data or disappearance
-  state.
-- Provider ownership, source provenance, authoritative handoff links,
-  freshness, source change messaging, and Algoma-local faculty support in the
-  public/faculty UI.
-- Server-side authorization for sync runs and health (operator only) and
-  faculty support (verified faculty only). External records cannot be changed
-  through local lifecycle, matching, or supervision actions.
+The enhanced candidate adds database-backed keyword search across projects, faculty and opportunities, combined research-area and provider filters, shareable search URLs, browser back/forward support, bounded pagination, direct section navigation, a keyboard skip link and mobile form layouts. Search runs before pagination. Faculty queues have been tested through their normal UI.
 
-## Evaluation setup
+All five recovery cases are staged on the deployed data. Staff restore expired O-303 and withdrawn O-305 through status correction. S02 corrects their own M-404 confirmation, retaining the match and completed outcomes. Staff correct O-302 partner engagement. S02 withdraws R-501 public consent. Each correction retains record identity and attributable history. Earlier QA collaborations on O-303 remain in a preceding opportunity run.
 
-For a fresh evaluator-controlled database, apply `schema.sql`, seed the
-controlled R1/R2/R3 fixture data, then start the backend. For an existing
-R1–R3 deployment, apply the additive `r4_migration.sql` instead of re-running
-the historical bootstrap. The designated operator uses the existing
-passwordless test-mode account `r3.staff@algomau.ca`; verified faculty can use
-the R3 faculty fixture accounts. No passwords, tokens, or credentials are
-committed.
+The stale-person setup marks F-ALEX departed, F-PRIYA unavailable for new inquiries and S02 graduated. F-JORDAN remains the active control. O-302 is paused pending staff reassignment. Departed accounts retain access to their past matches and outcomes. Public consent and participant choices still control historical publication.
 
-The operator UI offers the two supplied feeds. The equivalent API calls are:
+The equivalent scale dataset is installed locally and on the deployed site through ordinary staff onboarding, verification, faculty profile, project creation/publication and student profile APIs. It contains 60 faculty, 180 students and 160 opportunities. Faculty-owned projects represent the equivalent scale opportunities. The recovery fixture separately represents historical states. Discovery and staff queues remain bounded. The included verification evidence records actual counts, page sizes and search results.
 
-```json
-POST /api/external-sync
-{ "fixture": "v1" }
+All 29 repository tests and the frontend build passed. Earlier R2 fixture, R3 fixture/API and R4 update/failure/reappearance checks passed locally. Final behavioral checks passed ownership/role boundaries, retroactive consent, recovery, retained outcomes, departure, graduation, reassignment, notification fallback and bounded loading. Chrome mobile emulation at 390 CSS pixels was used to exercise discovery, keyboard sign-in, student profile saving, mistaken-match correction, faculty profile saving and staff delivery controls. Forms and observed content fit the viewport. Provider handoff controls expose the supplied external URLs.
 
-POST /api/external-sync
-{ "fixture": "v2" }
+## Operational note
 
-POST /api/external-sync
-{ "simulate_failure": true }
-```
+Render hosts the frontend and Express API. PostgreSQL persists data. Apply the additive final migration for a fresh R4 installation, then use the documented product controls. Staff source operations can run fixture v1/v2 or simulate a provider outage. Last-known data remains available after an outage. Staff can simulate delayed notifications, submit an intake and browse the saved item. The intake response supplies a readable fallback explanation. Restore delivery after testing.
 
-The last call intentionally returns a failure while retaining every prior
-external record and its last successful sync state. Operator health appears at
-`GET /api/external-sync/health`; the latest per-record classification list is
-available at `GET /api/external-sync/runs/{runId}/events`.
+The GitHub repository is public and Issues are enabled. The assessed tag and full commit SHA identify the candidate throughout QA. The attached regression checklist describes observed checks.
 
-## Verification completed
+Known limitations remain the course demonstration sign-in mode, synthetic external-provider URLs and a fixture-based evaluation date for the supplied R3 lifecycle cases. Requesting a test code displays it in the browser, so this demonstration requires a genuine identity provider or verified delivery before real-world deployment. Mobile checks use Chrome emulation rather than a physical phone. Individual reviewer issue creation has not been performed on their behalf.
 
-- `npm test` passed 29/29 static and regression checks.
-- `npm run build` completed successfully.
-- Node syntax checks passed for the R2, R3, R4, and server modules.
-- The additive R4 schema migration was applied to the deployed Supabase
-  database in a transaction, then the normal backend start command was
-  restored.
-- The deployed backend returned HTTP 200 for `/api/health` and public
-  `/api/opportunities` after migration.
-- A passwordless test-mode operator smoke test returned HTTP 200 for both
-  `/api/external-sync/health` and `/api/external-sync/runs`. The source and
-  run lists were empty, as no production fixture sync was performed.
-
-## Controlled-fixture boundary
-
-The mutation-enabled v1/v2/repeat/failure/reappearance runner was deliberately
-not run against shared production data. It remains available for the teammate's
-controlled peer-QA environment and for evaluator fixtures; no live external
-opportunity records were seeded merely to produce screenshots or evidence.
-
-## Known issues
-
-No functional issue was observed in the deployed smoke checks. The supplied
-mutation-enabled QA runner is intentionally for a disposable or
-reset-controlled fixture database, never shared production data.
+AI assistance was used through Codex to implement and test the release and prepare the materials.
