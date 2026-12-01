@@ -13,6 +13,32 @@ const checkedAreas = (form) => [...form.querySelectorAll('input[name="areas"]:ch
 
 let activeProfile = null;
 
+function isStudentAccount(profile) {
+  return Boolean(profile && !profile.user?.is_admin && !profile.faculty?.verified_faculty);
+}
+
+function updateStudentAccess() {
+  const signedIn = Boolean(activeProfile);
+  const student = isStudentAccount(activeProfile);
+  const link = $("#student-access-link");
+  link.textContent = student ? "My student profile" : "Student sign in";
+  link.href = student ? "#student-workspace-heading" : "#auth-heading";
+  $("#auth-heading").textContent = signedIn ? "Your account and workspace" : "Student sign in and profile";
+  $("#auth-fields").hidden = signedIn;
+  $("#auth-request").hidden = signedIn;
+  $("#auth-verify").hidden = signedIn;
+  $("#auth-guidance").textContent = signedIn
+    ? `Signed in as ${activeProfile.user.email}. Your available tools are shown below.`
+    : "Students: use your Algoma email to sign in, then create or edit your profile. Faculty and staff use the same sign-in and receive the tools assigned to their account.";
+}
+
+$("#student-access-link").addEventListener("click", event => {
+  event.preventDefault();
+  const heading = $(isStudentAccount(activeProfile) ? "#student-workspace-heading" : "#auth-heading");
+  heading.scrollIntoView({ behavior: "smooth", block: "start" });
+  heading.focus({ preventScroll: true });
+});
+
 function show(element, value, error = false) {
   if (!element) return;
   element.textContent = value;
@@ -485,6 +511,7 @@ function clearAuthenticatedWorkspace() {
   $("#faculty-workspace").hidden = true;
   $("#operator-workspace").hidden = true;
   $("#auth-sign-out").hidden = true;
+  updateStudentAccess();
 }
 
 async function loadAuthenticatedWorkspace() {
@@ -510,6 +537,7 @@ async function loadAuthenticatedWorkspace() {
       $("#faculty-workspace").hidden = true;
       await studentWorkspace(activeProfile);
     }
+    updateStudentAccess();
   } catch (error) {
     clearAuthenticatedWorkspace();
     show($("#auth-result"), error.message, true);
@@ -523,6 +551,10 @@ async function studentWorkspace(profile) {
   $("#student-display-name").value = student?.display_name || profile.user.email.split("@")[0];
   $("#student-fixture-id").value = student?.fixture_id || "";
   $("#student-public-profile").checked = Boolean(student?.public_profile);
+  $("#student-profile-submit").textContent = student ? "Save profile" : "Create student profile";
+  $("#student-profile-guidance").textContent = student
+    ? "Update your display name and choose whether your completed-work profile can be public. Match invitations and outcomes are shown below."
+    : "Welcome. Add your display name to create your student profile. Your profile starts private; public display is your choice.";
   $("#student-public-profile-link").innerHTML = student?.fixture_id && student?.public_profile
     ? `Your consent-controlled public outcomes: ${publicProfileLink(student, "student")}.`
     : "Turn on the public-profile option above to publish a separate outcome profile when your outcome choices allow it.";
@@ -1184,6 +1216,11 @@ $("#auth-verify").addEventListener("click", async () => {
     sessionStorage.setItem(tokenKey, result.token);
     show($("#auth-result"), "Signed in.");
     await refreshAfterMutation();
+    if (isStudentAccount(activeProfile)) {
+      const heading = $("#student-workspace-heading");
+      heading.scrollIntoView({ behavior: "smooth", block: "start" });
+      heading.focus({ preventScroll: true });
+    }
   } catch (error) {
     show($("#auth-result"), error.message, true);
   }

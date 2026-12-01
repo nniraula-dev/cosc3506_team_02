@@ -3,6 +3,10 @@ const base=process.argv[2]||'http://127.0.0.1:3106';
 if (!new URL(base).hostname.match(/^(localhost|127\.0\.0\.1)$/)) throw new Error('Use a disposable local test instance for this mutation test.');
 async function api(path,body,token,method='GET',status=200){const r=await fetch(base+path,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})},body:body===undefined?undefined:JSON.stringify(body)});const j=await r.json();assert.equal(r.status,status,`${path} ${JSON.stringify(j)}`);return j;}
 async function login(email){let c=await api('/api/auth/request',{email},null,'POST');return(await api('/api/auth/verify',{email,challenge_code:c.challenge_code},null,'POST')).token;}
+async function restore(reference, reason, staff){
+const state=await api(`/api/opportunities/${reference}/lifecycle`);
+if(state.lifecycle_state!=='open')await api(`/api/opportunities/${reference}/lifecycle`,{lifecycle_state:'open',reason},staff,'PATCH');
+}
 (async()=>{
 const staff=await login('r3.staff@algomau.ca'), jordan=await login('r3.jordan@algomau.ca'), priya=await login('r3.priya@algomau.ca'), alex=await login('r3.alex@algomau.ca'), s02=await login('r3.s02@algomau.ca'), unrelated=await login('final.ss-001@algomau.ca');
 await api('/api/final/operations',undefined,unrelated,'GET',403);
@@ -11,7 +15,8 @@ await api('/api/faculty/me',{public_profile:false},jordan,'PATCH');
 assert(!(await api('/api/showcase')).some(x=>x.fixture_id==='R-501'));
 await api('/api/faculty/F-JORDAN',undefined,unrelated,'GET',404);
 await api('/api/faculty/me',{public_profile:true},jordan,'PATCH');
-await api('/api/opportunities/O-305/lifecycle',{lifecycle_state:'open',reason:'Correct accidental withdrawal'},staff,'PATCH');
+await restore('O-305','Correct accidental withdrawal',staff);
+await restore('O-303','Restore staged accidental expiry before schedule verification',staff);
 await api('/api/opportunities/O-303/schedule',{target_term:'2026F',deadline:'2026-01-01'},priya,'PATCH');
 let l=await api('/api/opportunities/O-303/lifecycle');assert.equal(l.lifecycle_state,'expired');
 await api('/api/opportunities/O-303/lifecycle',{lifecycle_state:'open',reason:'Extended by Center'},staff,'PATCH');

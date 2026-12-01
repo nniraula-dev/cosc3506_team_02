@@ -958,7 +958,9 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       const user = await requireUser(request, response);
       if (!user) return;
       const displayName = text(request.body.display_name) || user.email.split("@")[0];
-      const fixtureId = text(request.body.fixture_id) || null;
+      // Give ordinary sign-ups a stable profile reference without asking them
+      // to invent an internal ID. Existing course-fixture references survive.
+      const fixtureId = text(request.body.fixture_id) || `STU-${require('node:crypto').randomUUID()}`;
       const publicProfile = request.body.public_profile === true;
       const result = await client.query(
         `INSERT INTO student_profiles (user_id, fixture_id, display_name, public_profile)
