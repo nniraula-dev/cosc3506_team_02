@@ -12,6 +12,8 @@ const headers = () => token() ? { Authorization: `Bearer ${token()}` } : {};
 const checkedAreas = (form) => [...form.querySelectorAll('input[name="areas"]:checked')].map((input) => input.value);
 
 let activeProfile = null;
+let authBusy = false;
+let requestedEmail = "";
 
 function isStudentAccount(profile) {
   return Boolean(profile && !profile.user?.is_admin && !profile.faculty?.verified_faculty);
@@ -24,12 +26,18 @@ function updateStudentAccess() {
   link.textContent = student ? "My student profile" : "Student sign in";
   link.href = student ? "#student-workspace-heading" : "#auth-heading";
   $("#auth-heading").textContent = signedIn ? "Your account and workspace" : "Student sign in and profile";
+  $("#auth-step").textContent = signedIn
+    ? (student && !activeProfile.student ? "Step 3 · Create your student profile" : "Signed in · Your workspace is ready")
+    : (requestedEmail ? "Step 2 · Verify your code" : "Step 1 · Get a sign-in code");
+  $("#auth-code-panel").hidden = signedIn || !requestedEmail;
+  $("#auth-code-note").hidden = signedIn;
   $("#auth-fields").hidden = signedIn;
   $("#auth-request").hidden = signedIn;
   $("#auth-verify").hidden = signedIn;
   $("#auth-guidance").textContent = signedIn
     ? `Signed in as ${activeProfile.user.email}. Your available tools are shown below.`
-    : "Students: use your Algoma email to sign in, then create or edit your profile. Faculty and staff use the same sign-in and receive the tools assigned to their account.";
+    : "Use your Algoma email to get a demo code. Verify it to create a student profile or open the workspace assigned to your account.";
+  updateAuthControls();
 }
 
 $("#student-access-link").addEventListener("click", event => {
@@ -140,13 +148,17 @@ async function loadPublicProfile(shouldFocus = false) {
   $("#public-profile-heading").textContent = "Loading public completed-work profile…";
   $("#public-profile-copy").textContent = "Only faculty-confirmed outcomes that meet every participant's consent setting are shown.";
   $("#public-profile-outcomes").innerHTML = "";
+  $("#public-profile-details").innerHTML = "";
   try {
     const path = profile.kind === "faculty"
       ? `/api/faculty/${encodeURIComponent(profile.fixtureId)}/outcomes`
       : `/api/students/${encodeURIComponent(profile.fixtureId)}/outcomes`;
-    const outcomes = await request(path);
-    const name = profileNameFromOutcomes(outcomes, profile);
-    $("#public-profile-heading").textContent = `${name}'s completed-work profile`;
+    const profilePath = `/api/${profile.kind === "faculty" ? "faculty" : "students"}/${encodeURIComponent(profile.fixtureId)}`;
+    const [outcomes, details] = await Promise.all([request(path),request(profilePath)]);
+    const name = details.display_name || profileNameFromOutcomes(outcomes, profile);
+    const program = [details.program,details.study_year].filter(Boolean).map(escapeHtml).join(" · ");
+    $("#public-profile-details").innerHTML = `${program ? `<p class="meta">${program}</p>` : ""}${details.bio ? `<p>${escapeHtml(details.bio)}</p>` : ""}<div>${tags(details.interests || details.areas || [])}</div>`;
+    $("#public-profile-heading").textContent = `${name}'s profile`;
     $("#public-profile-copy").textContent = "Only faculty-confirmed outcomes for which all participants allow public display are listed.";
     $("#public-profile-outcomes").innerHTML = outcomes.length
       ? outcomes.map(showcaseCard).join("")
@@ -163,12 +175,21 @@ async function loadPublicProfile(shouldFocus = false) {
 }
 
 async function request(path, options = {}) {
-  const response = await fetch(`${API}${path}`, {
-    ...options,
-    headers: { ...headers(), ...(options.headers || {}) },
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || "Request failed.");
+  let response;
+  try {
+    response = await fetch(`${API}${path}`, {
+      signal: AbortSignal.timeout(45000),
+      ...options,
+      headers: { ...headers(), ...(options.headers || {}) },
+    });
+  } catch (error) {
+    throw new Error(error.name === "TimeoutError"
+      ? "The service is taking longer than expected. Please try again in a moment."
+      : "Unable to connect. Check your connection and try again.");
+  }
+  const body = await response.json().catch(() => null);
+  if (!body) throw new Error("The service is starting up. Please try again in a moment.");
+  if (!response.ok) throw new Error(body.error || "The request could not be completed. Please try again.");
   return body;
 }
 
@@ -214,7 +235,7 @@ function externalOpportunityCard(item) {
   const support = supportCount
     ? `<p class="meta"><strong>Algoma-local faculty support:</strong> Available (${escapeHtml(String(supportCount))} verified faculty member${supportCount === 1 ? '' : 's'}). This is not provider endorsement, selection, or eligibility.</p>`
     : '<p class="meta"><strong>Algoma-local faculty support:</strong> No faculty support has been recorded yet. This does not affect provider eligibility or applications.</p>';
-  return `<article class="card external-card"><p class="eyebrow">External opportunity · ${escapeHtml(sourceName)}</p><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.description)}</p><p class="meta"><strong>Owned by:</strong> ${escapeHtml(sourceName)}. Algoma provides this discovery copy; the provider controls eligibility, decisions, and the application process.</p><p class="meta"><strong>Provider closes:</strong> ${dateText(item.application_deadline)}</p>${freshness}${changed}${support}<div>${tags(item.areas)}</div>${providerLink ? `<p class="actions">${providerLink}</p>` : '<p class="error">The provider link is unavailable. Please check the source directly.</p>'}</article>`;
+  return `<article class="card external-card"><p class="eyebrow">External opportunity · ${escapeHtml(sourceName)}</p><h3>${escapeHtml(item.title)}</h3><details class="description-details"><summary>Read provider description</summary><p>${escapeHtml(item.description)}</p></details><p class="meta"><strong>Owned by:</strong> ${escapeHtml(sourceName)}. Algoma provides this discovery copy; the provider controls eligibility, decisions, and the application process.</p><p class="meta"><strong>Provider closes:</strong> ${dateText(item.application_deadline)}</p>${freshness}${changed}${support}<div>${tags(item.areas)}</div>${providerLink ? `<p class="actions">${providerLink}</p>` : '<p class="error">The provider link is unavailable. Please check the source directly.</p>'}</article>`;
 }
 
 function opportunityCard(item) {
@@ -501,6 +522,9 @@ function facultyOpportunityCard(item, lifecycle) {
 }
 
 function clearAuthenticatedWorkspace() {
+  requestedEmail = "";
+  $("#auth-code").value = "";
+  $("#auth-code-value").textContent = "";
   sessionStorage.removeItem(tokenKey);
   // Clear a token from the pre-R3 storage location as well, so signing out is
   // reliable on a shared computer after an older deployment was used.
@@ -550,14 +574,18 @@ async function studentWorkspace(profile) {
   $("#student-name").textContent = student?.display_name || profile.user.email;
   $("#student-display-name").value = student?.display_name || profile.user.email.split("@")[0];
   $("#student-fixture-id").value = student?.fixture_id || "";
+  $("#student-program").value = student?.program || "";
+  $("#student-study-year").value = student?.study_year || "";
+  $("#student-bio").value = student?.bio || "";
+  $("#student-profile-form").querySelectorAll("input[name='interests']").forEach(input => {input.checked = (student?.interests || []).includes(input.value);});
   $("#student-public-profile").checked = Boolean(student?.public_profile);
   $("#student-profile-submit").textContent = student ? "Save profile" : "Create student profile";
   $("#student-profile-guidance").textContent = student
-    ? "Update your display name and choose whether your completed-work profile can be public. Match invitations and outcomes are shown below."
+    ? "Update your details and research interests. You choose whether your profile is public. Match invitations and outcomes are shown below."
     : "Welcome. Add your display name to create your student profile. Your profile starts private; public display is your choice.";
   $("#student-public-profile-link").innerHTML = student?.fixture_id && student?.public_profile
-    ? `Your consent-controlled public outcomes: ${publicProfileLink(student, "student")}.`
-    : "Turn on the public-profile option above to publish a separate outcome profile when your outcome choices allow it.";
+    ? `View your public student profile: ${publicProfileLink(student, "student")}.`
+    : "Your student profile is private. You can make it public with the option above.";
 
   if (!student) {
     $("#student-matches").innerHTML = '<p class="empty">Save a student profile to view invitations and outcomes.</p>';
@@ -1194,62 +1222,109 @@ $("#intake-form").addEventListener("submit", async (event) => {
   }
 });
 
+function updateAuthControls() {
+  const email = $("#auth-email").value.trim().toLowerCase();
+  $("#auth-email").disabled = authBusy;
+  $("#auth-code").disabled = authBusy;
+  $("#auth-request").disabled = authBusy;
+  $("#auth-verify").disabled = authBusy || email !== requestedEmail || !/^\d{6}$/.test($("#auth-code").value.trim());
+}
+
 $("#auth-request").addEventListener("click", async () => {
+  if (authBusy) return;
+  const email = $("#auth-email").value.trim().toLowerCase();
+  if (!/^[^\s@]+@algomau\.ca$/.test(email)) {
+    show($("#auth-result"), "Enter your Algoma email address, for example your.name@algomau.ca.", true);
+    $("#auth-email").focus();
+    return;
+  }
+  authBusy = true;
+  requestedEmail = "";
+  $("#auth-code").value = "";
+  $("#auth-code-panel").hidden = true;
+  $("#auth-request").textContent = "Getting code…";
+  show($("#auth-result"), "Creating your sign-in code. The service may need a moment to wake up.");
+  updateAuthControls();
   try {
-    const result = await request("/api/auth/request", {
-      method: "POST",
-      ...jsonOptions({ email: $("#auth-email").value }),
-    });
-    $("#auth-code").value = result.challenge_code || "";
-    show($("#auth-result"), "A short-lived sign-in code was created. Test mode shows it here.");
+    const result = await request("/api/auth/request", {method:"POST", ...jsonOptions({email})});
+    requestedEmail = email;
+    $("#auth-code").value = String(result.challenge_code || "");
+    $("#auth-code-value").textContent = String(result.challenge_code || "");
+    $("#auth-code-panel").hidden = !result.test_mode;
+    $("#auth-step").textContent = "Step 2 · Verify your code";
+    show($("#auth-result"), "Your demo code is ready. Verify it to continue. It expires in 10 minutes.");
   } catch (error) {
     show($("#auth-result"), error.message, true);
+  } finally {
+    authBusy = false;
+    $("#auth-request").textContent = requestedEmail ? "Get a new code" : "Get code";
+    updateAuthControls();
+    if (requestedEmail) $("#auth-code").focus();
   }
 });
 
 $("#auth-verify").addEventListener("click", async () => {
+  if (authBusy || $("#auth-verify").disabled) return;
+  authBusy = true;
+  $("#auth-verify").textContent = "Verifying…";
+  show($("#auth-result"), "Verifying your code and opening your workspace…");
+  updateAuthControls();
   try {
-    const result = await request("/api/auth/verify", {
-      method: "POST",
-      ...jsonOptions({ email: $("#auth-email").value, challenge_code: $("#auth-code").value }),
-    });
-    sessionStorage.setItem(tokenKey, result.token);
-    show($("#auth-result"), "Signed in.");
-    await refreshAfterMutation();
-    if (isStudentAccount(activeProfile)) {
-      const heading = $("#student-workspace-heading");
-      heading.scrollIntoView({ behavior: "smooth", block: "start" });
-      heading.focus({ preventScroll: true });
-    }
+    const result = await request("/api/auth/verify", {method:"POST", ...jsonOptions({email:requestedEmail,challenge_code:$("#auth-code").value.trim()})});
+    sessionStorage.setItem(tokenKey,result.token);
+    await loadAuthenticatedWorkspace();
+    if (!activeProfile) throw new Error("Your session could not be loaded. Please get a new code and try again.");
+    show($("#auth-result"), "Signed in successfully.");
+    loadDiscovery();
+    const heading = $(isStudentAccount(activeProfile) ? "#student-workspace-heading" : activeProfile.user.is_admin ? "#operator-workspace-heading" : "#faculty-workspace-heading");
+    heading.tabIndex = -1;
+    heading.scrollIntoView({behavior:"smooth",block:"start"});
+    heading.focus({preventScroll:true});
   } catch (error) {
-    show($("#auth-result"), error.message, true);
+    show($("#auth-result"),error.message,true);
+  } finally {
+    authBusy = false;
+    $("#auth-verify").textContent = "Verify and sign in";
+    updateAuthControls();
   }
 });
+
+$("#auth-email").addEventListener("input", () => {
+  if ($("#auth-email").value.trim().toLowerCase() !== requestedEmail) {
+    $("#auth-code-panel").hidden = true;
+    $("#auth-step").textContent = "Step 1 · Get a sign-in code";
+  }
+  updateAuthControls();
+});
+$("#auth-code").addEventListener("input",updateAuthControls);
+$("#auth-email").addEventListener("keydown",event=>{if(event.key === "Enter"){event.preventDefault();$("#auth-request").click();}});
+$("#auth-code").addEventListener("keydown",event=>{if(event.key === "Enter"){event.preventDefault();$("#auth-verify").click();}});
 
 $("#auth-sign-out").addEventListener("click", async () => {
   clearAuthenticatedWorkspace();
-  $("#auth-code").value = "";
-  show($("#auth-result"), "Signed out. This browser no longer keeps your session token.");
+  $("#auth-request").textContent = "Get code";
+  show($("#auth-result"), "Signed out successfully.");
   await loadDiscovery();
 });
 
-$("#student-profile-form").addEventListener("submit", async (event) => {
+$("#student-profile-form").addEventListener("submit", async event => {
   event.preventDefault();
-  const data = new FormData(event.currentTarget);
+  const form=event.currentTarget;
+  const button=$("#student-profile-submit");
+  if (button.disabled) return;
+  const data=new FormData(form);
+  button.disabled=true;
+  show($("#student-profile-result"),"Saving your profile…");
   try {
-    await request("/api/student/me", {
-      method: "PUT",
-      ...jsonOptions({
-        display_name: data.get("display_name"),
-        fixture_id: data.get("fixture_id"),
-        public_profile: data.get("public_profile") === "on",
-      }),
-    });
-    show($("#student-profile-result"), "Student profile saved.");
+    await request("/api/student/me", {method:"PUT",...jsonOptions({
+      display_name:data.get("display_name"),fixture_id:data.get("fixture_id"),public_profile:data.has("public_profile"),
+      program:data.get("program"),study_year:data.get("study_year"),bio:data.get("bio"),interests:data.getAll("interests"),
+    })});
     await loadAuthenticatedWorkspace();
-  } catch (error) {
-    show($("#student-profile-result"), error.message, true);
-  }
+    show($("#student-profile-result"),"Your student profile was saved.");
+  } catch(error) {
+    show($("#student-profile-result"),error.message,true);
+  } finally { button.disabled=false; }
 });
 
 $("#student-outcome-form").addEventListener("submit", async (event) => {

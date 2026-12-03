@@ -336,7 +336,7 @@ app.get("/api/me", async (request, response, next) => {
     );
 
     const studentResult = await pool.query(
-      `SELECT fixture_id, display_name, public_profile
+      `SELECT fixture_id, display_name, public_profile, program, study_year, bio, interests
        FROM student_profiles
        WHERE user_id = $1`,
       [user.id]

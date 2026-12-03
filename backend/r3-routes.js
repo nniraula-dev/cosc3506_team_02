@@ -962,20 +962,44 @@ module.exports = function registerR3Routes(app, { pool, getAuthenticatedUser }) 
       // to invent an internal ID. Existing course-fixture references survive.
       const fixtureId = text(request.body.fixture_id) || `STU-${require('node:crypto').randomUUID()}`;
       const publicProfile = request.body.public_profile === true;
+      const {program, study_year: studyYear, bio, interests} = request.body;
+      if (program !== undefined && (typeof program !== "string" || program.length > 120)) throw badRequest("Program must be at most 120 characters.");
+      if (bio !== undefined && (typeof bio !== "string" || bio.length > 1000)) throw badRequest("Bio must be at most 1,000 characters.");
+      if (studyYear !== undefined && !["", "First year", "Second year", "Third year", "Fourth year", "Graduate", "Other"].includes(studyYear)) throw badRequest("Choose a study year from the list.");
+      if (interests !== undefined) {
+        if (!Array.isArray(interests) || interests.length > 5 || interests.some(value => typeof value !== "string")) throw badRequest("Choose up to five research interests.");
+        const areas = await client.query("SELECT name FROM research_areas WHERE name=ANY($1::text[])",[interests]);
+        if (areas.rows.length !== new Set(interests).size) throw badRequest("Choose research interests from the list.");
+      }
       const result = await client.query(
-        `INSERT INTO student_profiles (user_id, fixture_id, display_name, public_profile)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO student_profiles (user_id,fixture_id,display_name,public_profile,program,study_year,bio,interests)
+         VALUES ($1,$2,$3,$4,COALESCE($5,''),COALESCE($6,''),COALESCE($7,''),COALESCE($8,'{}'::text[]))
          ON CONFLICT (user_id) DO UPDATE SET
-           display_name = EXCLUDED.display_name,
-           public_profile = EXCLUDED.public_profile,
-           fixture_id = COALESCE(student_profiles.fixture_id, EXCLUDED.fixture_id),
-           updated_at = now()
-         RETURNING fixture_id, display_name, public_profile`,
-        [user.id, fixtureId, displayName, publicProfile]
+           display_name=EXCLUDED.display_name,
+           public_profile=EXCLUDED.public_profile,
+           fixture_id=COALESCE(student_profiles.fixture_id,EXCLUDED.fixture_id),
+           program=COALESCE($5,student_profiles.program),
+           study_year=COALESCE($6,student_profiles.study_year),
+           bio=COALESCE($7,student_profiles.bio),
+           interests=COALESCE($8,student_profiles.interests),
+           updated_at=now()
+         RETURNING fixture_id,display_name,public_profile,program,study_year,bio,interests`,
+        [user.id,fixtureId,displayName,publicProfile,program?.trim() ?? null,studyYear ?? null,bio?.trim() ?? null,interests === undefined ? null : [...new Set(interests)]]
       );
       response.json(result.rows[0]);
     } catch (error) { responseError(response, error, "Unable to save student profile."); }
     finally { client.release(); }
+  });
+
+  app.get("/api/students/:fixtureId", async (request,response) => {
+    try {
+      const viewer=await getAuthenticatedUser(request);
+      const result=await pool.query(`SELECT fixture_id,display_name,public_profile,program,study_year,bio,interests
+        FROM student_profiles WHERE fixture_id=$1 AND (public_profile=TRUE OR user_id=$2 OR $3=TRUE)`,
+        [request.params.fixtureId,viewer?.id ?? null,Boolean(viewer?.is_admin)]);
+      if (!result.rows[0]) return response.status(404).json({error:"Student profile is private or unavailable."});
+      response.json(result.rows[0]);
+    } catch(error) { responseError(response,error,"Unable to load the student profile."); }
   });
 
   function publicShowcaseQuery(extraWhere = "", extraValues = []) {

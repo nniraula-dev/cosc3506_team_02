@@ -479,3 +479,9 @@ CREATE INDEX IF NOT EXISTS idx_r4_sync_runs_source
     ON r4_external_sync_runs(source_id, finished_at DESC);
 CREATE INDEX IF NOT EXISTS idx_r4_sync_events_run
     ON r4_external_sync_events(sync_run_id, classification);
+
+-- Student profile details for the classroom presentation.
+ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS program TEXT NOT NULL DEFAULT '';
+ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS study_year TEXT NOT NULL DEFAULT '';
+ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT '';
+ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS interests TEXT[] NOT NULL DEFAULT '{}';
